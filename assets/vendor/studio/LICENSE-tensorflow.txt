@@ -1,0 +1,2 @@
+TensorFlow.js 4.22.0 (tf.min.js) and the MobileNet v2 1.0 224 picture recogniser weights (mobilenet-v2/),
+both Apache License 2.0, Copyright Google LLC. https://www.apache.org/licenses/LICENSE-2.0

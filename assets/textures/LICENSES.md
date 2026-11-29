@@ -82,3 +82,16 @@ Also from **ambientCG** (CC0 1.0), the same mirror. Kept in full colour (the gam
 `<kind>-nr.jpg` (512 px) and `<kind>-nr-1k.jpg` (1024 px) hold the relief (normal map, red and green) and the shine (roughness, blue)
 of the same **ambientCG** materials listed above (CC0 1.0, public domain), fetched through the same mirror. Only built surfaces
 have one: brick, stone, wood, siding, metalroof, shingle, tile, slate, bark, paving.
+
+## Texture hunt grain packs (`hunt/`, added 27 November 2026)
+
+`ground.jpg` / `ground-1k.jpg` and `built.jpg` / `built-1k.jpg` hold, one per colour channel, grey grain pictures that the
+game lays over plain and hand-painted surfaces (tools/texture-hunt). Each channel was evened to a mid-grey with its broad
+shading taken out, so the surface keeps its own colour.
+
+| pack | red | green | blue |
+|---|---|---|---|
+| ground | grass: ambientCG Grass004 | sand: ambientCG Ground025 | earth: ambientCG Ground004 |
+| built | rock: ambientCG Rock022 | wood grain: drawn for the game (stretched noise and growth rings, no photo) | plaster: ambientCG Plaster003 |
+
+ambientCG materials are CC0 1.0 (public domain), taken from the copies already in `photo/` and `bundles/` above.

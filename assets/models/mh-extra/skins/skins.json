@@ -1,5 +1,5 @@
 {
- "note": "Race skins painted for SomnuMatrix on the MakeHuman young caucasian skins (CC0), keeping their real skin detail; scales are soft bumps in the _normal map. Rows are ready for ara/catalog.json skins (copy the jpgs to ara/web/textures/). Our own work, free to sell, no credit needed.",
+ "note": "Race skins painted for Somnivael on the MakeHuman young caucasian skins (CC0), keeping their real skin detail; scales are soft bumps in the _normal map. Rows are ready for ara/catalog.json skins (copy the jpgs to ara/web/textures/). Our own work, free to sell, no credit needed.",
  "skins": [
   {
    "id": "somnu_lizardfolk_m",

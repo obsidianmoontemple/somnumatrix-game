@@ -1,6 +1,6 @@
 {
-  "name": "SomnuMatrix",
-  "short_name": "SomnuMatrix",
+  "name": "Somnivael: Hall of 1000 Doors",
+  "short_name": "Somnivael",
   "description": "Tell a dream, by voice or in writing, and walk it in 3D.",
   "start_url": "index.html",
   "scope": "./",

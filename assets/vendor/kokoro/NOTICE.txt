@@ -1,4 +1,4 @@
-The lifelike voices in SomnuMatrix (on computers) are made on the player's own computer with:
+The lifelike voices in Somnivael (on computers) are made on the player's own computer with:
 
 - Kokoro-82M, the voice model by hexgrad. Apache License 2.0. The model files are read from
   https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX and kept on the computer after the first time.
@@ -11,4 +11,4 @@ The lifelike voices in SomnuMatrix (on computers) are made on the player's own c
     eSpeak NG is under the GNU General Public License version 3; its source is at https://github.com/espeak-ng/espeak-ng
     and phonemizer.js's source at https://github.com/xenova/phonemizer.js. It is used unchanged, as a separate file
     run in its own worker.
-- kokoro-worker.js is SomnuMatrix's own.
+- kokoro-worker.js is Somnivael's own.

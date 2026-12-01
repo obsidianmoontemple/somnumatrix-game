@@ -51,4 +51,4 @@ Added 20 November 2026 (from assets/models/mh-extra, see assets/models/LICENSES.
   Hand weapons (proxies/outfit_*): culturalibre claws, fighting sticks, sceptre, war hammer, wooden bow; joepal crude
     sword; o4saken dagger (CC0 1.0); culturalibre pistols (CC BY 4.0, by culturalibre); JALdMIC AKM, L1A1, M1911A1
     (CC BY 4.0, by JALdMIC); MaciekG hammer and short bow (CC BY 4.0, by MaciekG).
-  Race skins (skin_somnu_*): made for SomnuMatrix on the MakeHuman young caucasian skins (CC0).
+  Race skins (skin_somnu_*): made for Somnivael on the MakeHuman young caucasian skins (CC0).

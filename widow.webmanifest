@@ -1,7 +1,7 @@
 {
   "name": "White Widow",
   "short_name": "Widow",
-  "description": "The White Widow, the Keeper's companion for SomnuMatrix.",
+  "description": "The White Widow, the Keeper's companion for Somnivael.",
   "start_url": "widow.html",
   "scope": "widow.html",
   "display": "standalone",

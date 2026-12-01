@@ -1,4 +1,4 @@
-/* SomnuMatrix: the lifelike voices (Kokoro), worked out away from the game so the game never stutters while a voice is
+/* Somnivael: the lifelike voices (Kokoro), worked out away from the game so the game never stutters while a voice is
    made. The page sends lines; this sends back the sound of each, one line at a time, in the order asked.
    Kokoro-82M and kokoro-js are Apache-2.0 (see LICENSE-kokoro-js.txt and NOTICE.txt beside this file). */
 import { KokoroTTS, env } from "./kokoro.web.js";

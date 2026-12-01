@@ -1,4 +1,4 @@
-/* SomnuMatrix build of the ara3d generator: window.AraMaker.make(params, opts) -> GLB bytes, made in a worker. */
+/* Somnivael build of the ara3d generator: window.AraMaker.make(params, opts) -> GLB bytes, made in a worker. */
 import AraWorker from './library/worker?worker&inline';
 import { GARMENTS } from '../../../src/core/garments/catalog';
 import { PATTERNS } from '../../../src/core/garments/textures';

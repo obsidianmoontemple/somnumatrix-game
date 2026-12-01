@@ -1,0 +1,1 @@
+{"name":"Somnucor Tower","lines":["float seen = 1.0 - F * ( 0.3 + 0.7 * stwDay ); /* by night the glass mirrors only a dark sky: the rooms show through it even from below */"]}

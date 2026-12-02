@@ -198,5 +198,21 @@
   "price": 700,
   "file": "assets/models/worn/dragontail.glb",
   "lite": "assets/models/worn/dragontail-lite.glb"
+ },
+ {
+  "key": "tieflinghorns",
+  "label": "Tiefling Ram Horns",
+  "slot": "horns",
+  "price": 800,
+  "file": "assets/models/worn/tieflinghorns.glb",
+  "lite": "assets/models/worn/tieflinghorns-lite.glb"
+ },
+ {
+  "key": "tieflingtail",
+  "label": "Tiefling Tail",
+  "slot": "tail",
+  "price": 600,
+  "file": "assets/models/worn/tieflingtail.glb",
+  "lite": "assets/models/worn/tieflingtail-lite.glb"
  }
 ]

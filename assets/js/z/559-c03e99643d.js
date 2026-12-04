@@ -1,0 +1,2 @@
+/* Somnivael (c) 2026 Thaddeus (obsidianmoontemple). All rights reserved. Proprietary: no copying, hosting or reuse without written permission. */
+__ZD(559,function(){return[function(t){if(!t.model)return null;if(t.spdPM===t.model)return t.spdP;var n={mouth:[],cast:[]};t.model.traverse(function(t){if(!t.isMesh)return;if(spdMats(t).some(function(t){return t&&SPD_MOUTH.test(t.name||"")})){t.castShadow=false;n.mouth.push(t);return}if(t.castShadow)n.cast.push(t)});t.spdP=n;t.spdPM=t.model;n.near=null;n.cast0=null;return n}]});

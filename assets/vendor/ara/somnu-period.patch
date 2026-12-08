@@ -1,0 +1,1120 @@
+diff --git a/src/core/garments/catalog.ts b/src/core/garments/catalog.ts
+index 8f2c6f0..8621899 100644
+--- a/src/core/garments/catalog.ts
++++ b/src/core/garments/catalog.ts
+@@ -32,6 +32,8 @@ import { NECKLACES } from './necklaces';
+ import { YORUBA } from './yoruba';
+ import { SHERIFF } from './sheriff';
+ import { GOWNS } from './gowns';
++import { SANTA } from './santa';
++import { PERIOD } from './period';
+ 
+ export type { GarmentDef, GarmentStyle, GCtx, GPart, Slot } from './kit';
+ 
+@@ -759,6 +761,8 @@ export const GARMENTS: GarmentDef[] = [
+   ...YORUBA,
+   ...SHERIFF,
+   ...GOWNS,
++  ...SANTA,
++  ...PERIOD,
+   ...NECKLACES,
+   ...WRIST,
+   ...SWIMWEAR,
+diff --git a/src/core/garments/gulf.ts b/src/core/garments/gulf.ts
+index 0ff5219..e92922c 100644
+--- a/src/core/garments/gulf.ts
++++ b/src/core/garments/gulf.ts
+@@ -17,7 +17,7 @@ import { placket } from './shirts';
+  * Cut a fitted top (a shell, with `ref`) at height y and lay its bottom edge on the hull ring a
+  * hanging skirt starts with there (`offset` off the trunk and legs), so the two meet edge to edge.
+  */
+-function joinSkirt(b: Body, m: PolyMesh, y: number, offset: number): PolyMesh {
++export function joinSkirt(b: Body, m: PolyMesh, y: number, offset: number): PolyMesh {
+   const P = m.positions, ref = m.ref;
+   // (The trunk only: the sleeves hang below the waist in the A-pose.)
+   const cut = compact(m, (_, c) => {
+@@ -43,7 +43,7 @@ function joinSkirt(b: Body, m: PolyMesh, y: number, offset: number): PolyMesh {
+ }
+ 
+ /** A soft rolled hem along a hanging skirt's bottom edge (at height `hem`). */
+-function hemCord(skirt: PolyMesh, hem: number): PolyMesh | null {
++export function hemCord(skirt: PolyMesh, hem: number): PolyMesh | null {
+   const edge = boundaryChain(skirt, (p) => p[1] < hem + cm(1));
+   return edge.length > 8 ? cord(edge, cm(0.3), false, 6) : null;
+ }
+diff --git a/src/core/garments/period.ts b/src/core/garments/period.ts
+new file mode 100644
+index 0000000..a1137c1
+--- /dev/null
++++ b/src/core/garments/period.ts
+@@ -0,0 +1,648 @@
++/**
++ * Somnivael's period and storybook clothes, grown on the body like the rest of the kit so they fit any figure:
++ * long gowns (square, high or round necks; fitted, puffed or bell sleeves), a wide-sleeved robe, a cloak and a
++ * shorter cape, a waistcoat, knee breeches with stockings, a bib apron and a shawl; and hats turned round the head
++ * (top hat, bowler, wide brim, tricorne, bicorne, wizard's and witch's hats, a pointed cap, a jester's cap, a crown,
++ * a tiara, a wreath of flowers, a bonnet, a coif, a hood, a knitted cap and a turban).
++ */
++import type { PolyMesh } from '../geometry';
++import type { Vec3 } from '../math';
++import { cm, REGION, type Body, type VInfo } from './body';
++import { ankle, blendToHull, dressPts, hang, knee, legsUnder, looseSkin, loosePart, part } from './drape';
++import { joinSkirt, hemCord } from './gulf';
++import { clamp, cloth, GOLD, hplane, isTrunk, isUpper, limbBand, mat, points, shell, torsoY, type GarmentDef, type GarmentStyle, type GCtx, type GPart } from './kit';
++import { capRing } from './last';
++import { boundaryChain, cord, ellipsoid, frameOf, hullRing, loftRings, merge, orientOutward, v3 } from './ring';
++import { cutShell } from './shell';
++import { placket } from './shirts';
++
++const smooth01 = (x: number) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
++const centroid = (r: Vec3[]): Vec3 => r.reduce<Vec3>((c, p) => v3.add(c, v3.scale(p, 1 / r.length)), [0, 0, 0]);
++const ptsOf = (m: PolyMesh): Vec3[] => { const out: Vec3[] = []; for (let i = 0; i < m.positions.length; i += 3) out.push([m.positions[i], m.positions[i + 1], m.positions[i + 2]]); return out; };
++
++/** A skirt's skin: fitted at the waist, below it shared smoothly between the pelvis and both thighs (as santa.ts). */
++function skirtMix(b: Body, P: Float32Array, hem: number, reach = 1, across = cm(8)): GPart['skinMix'] {
++  const n = P.length / 3, hip = b.L.hipY;
++  const fill = (p: Vec3) => { const a = new Float32Array(P.length); for (let i = 0; i < n; i++) a.set(p, i * 3); return a; };
++  const thigh = (s: number) => { const [a, c] = b.axis(REGION.upperleg, s); return v3.lerp(a, c, clamp((a[1] - hem) / (a[1] - c[1]), 0, 1)); };
++  const own = new Float32Array(n), pelvis = new Float32Array(n), left = new Float32Array(n), right = new Float32Array(n);
++  for (let i = 0; i < n; i++) {
++    const x = P[i * 3], y = P[i * 3 + 1];
++    const fitted = smooth01((y - hip + cm(6)) / cm(10));
++    const swing = reach * smooth01((hip - y) / (hip - hem)), wl = smooth01((x + across / 2) / across);
++    own[i] = fitted; pelvis[i] = (1 - fitted) * (1 - swing); left[i] = (1 - fitted) * swing * wl; right[i] = (1 - fitted) * swing * (1 - wl);
++  }
++  return [{ at: P, amount: own }, { at: fill([0, hip + cm(9), b.L.torsoZ]), amount: pelvis }, { at: fill(thigh(1)), amount: left }, { at: fill(thigh(-1)), amount: right }];
++}
++
++// --- Gowns and robes ------------------------------------------------------------------------------------------------
++
++interface GownOpts {
++  /** Neckline: round at the base of the neck, square and low, high to the chin, or a wide boat neck. */
++  neck: 'round' | 'square' | 'high' | 'boat';
++  /** Sleeves: fitted to the wrist, short and puffed, wide bells, or none. */
++  sleeves: 'long' | 'puff' | 'bell' | 'none';
++  /** Where the bodice meets the skirt (torso height: 0.62 high waist, 0.36 natural). */
++  waist: number;
++  /** How much the skirt spreads per decimetre of drop. */
++  flare: number;
++  /** Fitted (gown) or easy (robe) over the body. */
++  ease: number;
++  /** A sash or girdle at the waist in the second colour. */
++  sash?: boolean;
++  /** Trims (cuffs, a band round the neck) in the second colour. */
++  trim?: boolean;
++  label: string;
++}
++
++function gown(g: GCtx, st: GarmentStyle, o: GownOpts): GPart[] {
++  const b = g.body, sx = b.L.shoulderX;
++  const m = cloth(g, o.label, st, { roughness: 0.8 });
++  const neck = (v: VInfo) => {
++    const front = Math.abs(v.tth) < Math.PI / 2;
++    if (o.neck === 'high') return false;
++    if (o.neck === 'square') return v.ax < 0.5 * sx && v.tt > (front ? 0.8 : 0.93);
++    if (o.neck === 'boat') return (v.ax / (0.62 * sx)) ** 2 + ((1.02 - v.tt) / (front ? 0.08 : 0.05)) ** 2 < 1;
++    return (v.ax / (0.38 * sx)) ** 2 + ((1.02 - v.tt) / (front ? 0.08 : 0.04)) ** 2 < 1;
++  };
++  const sleeve = (v: VInfo) =>
++    o.sleeves === 'none' ? v.region === REGION.upperarm && v.t < 0.04
++    : o.sleeves === 'puff' ? v.region === REGION.upperarm && v.t < 0.42
++    : v.region === REGION.upperarm || (v.region === REGION.lowerarm && v.t < 0.92);
++  const yTop = torsoY(b, o.waist), hem = ankle(b) - cm(3);
++  const OFF = cm(0.8) + o.ease;
++  const top = shell(g, {
++    covers: (v) => ((isUpper(v) && v.tt >= o.waist - 0.04) || sleeve(v) || (o.neck === 'high' && v.region === REGION.neck && v.t < 0.75)) && !neck(v),
++    offset: (v) =>
++      v.region === REGION.upperarm ? (o.sleeves === 'puff' ? cm(1.2) + cm(2.6) * Math.sin(Math.PI * clamp(v.t / 0.42, 0, 1)) : cm(0.9) + o.ease * 0.6 + (o.sleeves === 'bell' ? cm(0.5) * v.t : 0))
++      : v.region === REGION.lowerarm ? (o.sleeves === 'bell' ? cm(1.6) + cm(1.0) * v.t : cm(0.8) + o.ease * 0.4)
++      : v.region === REGION.neck ? cm(0.5)
++      : cm(0.6) + o.ease * smooth01((0.7 - v.tt) / 0.3),
++    tile: 0.3, relax: 6, hemDepth: cm(0.3),
++  });
++  if (!top) return [];
++  top.mesh = joinSkirt(b, blendToHull(b, top.mesh, dressPts(b), torsoY(b, o.waist + 0.16), yTop, OFF), yTop, OFF);
++  const skirt = hang(b, dressPts(b), yTop, hem, { offset: OFF, flare: o.flare, shrink: 0, samples: 84, wave: { n: 11, amp: cm(1.6) } });
++  let hipX = 0;
++  for (const v of b.verts(REGION.hips)) hipX = Math.max(hipX, Math.abs(b.coords[v * 3]));
++  const hemC = skirt && hemCord(skirt, hem);
++  const trimM = cloth(g, `${o.label} trim`, { pattern: 'solid', color: st.color2, color2: st.color2 }, { roughness: 0.7 });
++  const out: GPart[] = [
++    { mesh: top.mesh, material: o.sleeves === 'bell' ? { ...m, doubleSided: true } : m, hides: top.covered, smooth: true },
++    ...(skirt ? [{ mesh: skirt, material: { ...m, doubleSided: true }, hides: legsUnder(g, hem), skinMix: skirtMix(b, skirt.positions, hem, 0.75, 2 * hipX) }] : []),
++    ...(skirt && hemC ? [{ mesh: hemC, material: o.trim ? trimM : m, skinMix: skirtMix(b, hemC.positions, hem, 0.75, 2 * hipX) }] : []),
++  ];
++  // The sleeves' ends: a cuff, a band round a puff, or the bell's rolled edge.
++  if (o.sleeves === 'long') out.push(...part(merge([1, -1].map((s) => limbBand(b, REGION.lowerarm, s, 0.86, cm(4), cm(0.3), cm(1.1)))), o.trim ? trimM : m));
++  if (o.sleeves === 'bell') out.push(...part(merge([1, -1].map((s) => limbBand(b, REGION.lowerarm, s, 0.88, cm(4.5), cm(0.4), cm(2.9)))), o.trim ? trimM : m));
++  if (o.sleeves === 'puff') out.push(...part(merge([1, -1].map((s) => limbBand(b, REGION.upperarm, s, 0.4, cm(2), cm(0.35), cm(1.1)))), o.trim ? trimM : m));
++  // A band round the neckline.
++  if (o.trim && o.neck !== 'high') {
++    const edge = boundaryChain(top.mesh, (p) => p[1] > torsoY(b, 0.72) && Math.abs(p[0]) < 0.75 * sx);
++    if (edge.length > 8) out.push(...part(cord(edge, cm(0.45), false, 6), trimM));
++  }
++  if (o.neck === 'high') {
++    const edge = boundaryChain(top.mesh, (p) => p[1] > b.L.neckY + cm(1));
++    if (edge.length > 8) out.push(...part(cord(edge, cm(0.5), true, 6), o.trim ? trimM : m));
++  }
++  // The sash: a soft band round the waist, its ends hanging at the back.
++  if (o.sash) {
++    const src = [...dressPts(b), ...ptsOf(top.mesh)].filter((q) => Math.abs(q[0]) < 0.95 * sx);
++    const ring = hullRing(src.filter((q) => Math.abs(q[1] - yTop) < cm(4)), hplane(b, yTop + cm(1.5)), { slab: cm(4), samples: 72, offset: cm(0.5) });
++    if (ring) {
++      const c = centroid(ring);
++      const band = merge([0, 1, 2, 3].map((k) => cord(ring.map((p) => v3.add(p, [0, cm(1.4) * (k - 1.5), 0])), cm(0.75), true, 6)));
++      const back = ring[0], ends: Vec3[][] = [];
++      for (const dx of [-cm(3), cm(4)]) {
++        const line: Vec3[] = [];
++        for (let k = 0; k <= 8; k++) line.push([back[0] + dx * (k / 8), back[1] - cm(4.5) * k, back[2] - cm(1) - cm(0.6) * k]);
++        ends.push(line);
++      }
++      const sashM = cloth(g, 'Sash', { pattern: 'satin', color: st.color2, color2: st.color2 }, { roughness: 0.5 });
++      out.push(...part(band, sashM));
++      const tails = merge(ends.map((l) => cord(l, cm(0.8), false, 6)));
++      if (tails) out.push({ mesh: orientOutward(tails, c), material: sashM, skinAt: looseSkin(b, tails, 0.3, 0.3) });
++    }
++  }
++  return out;
++}
++
++// --- Cloak and cape --------------------------------------------------------------------------------------------------
++
++/**
++ * A cloak hung from the shoulders: from a close ring round the base of the neck it falls over the shoulders and on, as
++ * a smooth bell round the back and sides (wide enough for the arms hanging inside it), to the calf (a cape: to the
++ * hip), open down the front, lined in the second colour, with a cord and clasp at the neck. It moves with the body,
++ * not the arms, so it swings as one piece.
++ */
++function cloak(g: GCtx, st: GarmentStyle, len: 'long' | 'short', hood: boolean): GPart[] {
++  const b = g.body, L = b.L, sx = L.shoulderX;
++  const m = { ...cloth(g, 'Cloak', st, { roughness: 0.85 }), doubleSided: true };
++  const lining = { ...cloth(g, 'Cloak lining', { pattern: 'solid', color: st.color2, color2: st.color2 }, { roughness: 0.7 }), doubleSided: true };
++  const over = [...(g.worn ?? []), ...(g.jacket ?? [])].filter((q) => Math.abs(q[0]) < 1.05 * sx);
++  const trunk = [...points(b, (v) => isTrunk(v) || v.region === REGION.neck), ...over];
++  const neckPts = points(b, (v) => v.region === REGION.neck);
++  // The body's width and depth round the trunk.
++  let backZ = Infinity, frontZ = -Infinity, nx = 0, nzb = Infinity, nzf = -Infinity;
++  for (const q of trunk) if (q[1] < L.neckY - cm(6) && q[1] > L.hipY) { backZ = Math.min(backZ, q[2]); frontZ = Math.max(frontZ, q[2]); }
++  for (const q of neckPts) if (Math.abs(q[1] - L.neckY) < cm(2)) { nx = Math.max(nx, Math.abs(q[0])); nzb = Math.min(nzb, q[2]); nzf = Math.max(nzf, q[2]); }
++  const cz = (backZ + frontZ) / 2, depth = (frontZ - backZ) / 2;
++  const yTop = L.neckY + cm(1), yShoulder = L.neckY - cm(10);
++  const yBot = len === 'long' ? knee(b) - 0.6 * (knee(b) - ankle(b)) : L.hipY - cm(4);
++  const A0 = 0.38, A1 = 2 * Math.PI - 0.38, N = 56, rows: Vec3[][] = [];
++  const steps = Math.ceil((yTop - yBot) / cm(2.5));
++  for (let i = 0; i <= steps; i++) {
++    const y = yTop + ((yBot - yTop) * i) / steps;
++    const t = smooth01((yTop - y) / (yTop - yShoulder)), drop = Math.max(0, yShoulder - y);
++    const side = len === 'long' ? cm(9) : cm(6.5);
++    const hx = nx + cm(2.2) + (sx + side - nx - cm(2.2)) * t + drop * (len === 'long' ? 0.06 : 0.12);
++    const hz = (nzf - nzb) / 2 + cm(2.2) + (depth + cm(5.5) - (nzf - nzb) / 2 - cm(2.2)) * t + drop * 0.05;
++    const zc = (nzb + nzf) / 2 + (cz - (nzb + nzf) / 2) * t;
++    // Clear of the body and the clothes at this height (a belly, a bustle).
++    const h = hullRing(trunk.filter((q) => Math.abs(q[1] - y) < cm(3)), hplane(b, y), { slab: cm(3), samples: 72, offset: cm(2.5) });
++    const row: Vec3[] = [];
++    for (let j = 0; j <= N; j++) {
++      const a = A0 + ((A1 - A0) * j) / N, d: Vec3 = [Math.sin(a), 0, Math.cos(a)];
++      let r = 1 / Math.hypot(d[0] / hx, d[2] / hz);
++      if (h) { const rr = rayRingAt(h, [0, y, zc], d); if (rr) r = Math.max(r, rr); }
++      // Soft folds, deeper toward the hem.
++      r *= 1 + 0.03 * smooth01(drop / cm(40)) * Math.sin(a * 7);
++      row.push([d[0] * r, y, zc + d[2] * r]);
++    }
++    rows.push(row);
++  }
++  const fall = loftRings(rows, { closedAround: false, tileU: 0.3, tileV: 0.3 });
++  const inner = loftRings(rows.map((r) => { const c: Vec3 = [0, r[0][1], cz]; return r.map((p) => v3.add(p, v3.scale(v3.norm([p[0] - c[0], 0, p[2] - c[2]]), -cm(0.3)))); }), { closedAround: false, tileU: 0.3, tileV: 0.3 });
++  // It moves with the torso and the hips: each point looks up its weights near the middle of the back, above the hips.
++  const spine = (mesh: PolyMesh) => {
++    const P = mesh.positions, at = new Float32Array(P.length);
++    for (let i = 0; i < P.length; i += 3) at.set([P[i] * 0.35, Math.max(P[i + 1], L.hipY + cm(6)), cz + (P[i + 2] - cz) * 0.3], i);
++    return at;
++  };
++  const out: GPart[] = [
++    { mesh: orientOutward(fall, [0, (yTop + yBot) / 2, cz]), material: m, skinAt: spine(fall) },
++    { mesh: orientOutward(inner, [0, (yTop + yBot) / 2, cz + cm(60)]), material: lining, skinAt: spine(inner) },
++  ];
++  const edge = cord([...rows.map((r) => r[0]), ...rows[rows.length - 1], ...rows.map((r) => r[r.length - 1]).reverse()], cm(0.35), false, 5);
++  out.push({ mesh: edge, material: m, skinAt: spine(edge) });
++  // The cord round the neck and a round clasp at the front.
++  const top = rows[0], front: Vec3 = [0, yTop - cm(2.5), nzf + cm(2.2)];
++  const cordM = mat('Cloak cord', null, { color: st.color2, roughness: 0.6 });
++  out.push(...part(cord([top[0], front, top[top.length - 1]], cm(0.4), false, 5), cordM));
++  out.push(...part(ellipsoid(frameOf(front, [0, 0, 1], [0, 1, 0]), [cm(1.8), cm(1.8), cm(0.6)], [0.5, 0.5], 12, 6), mat('Cloak clasp', null, { ...GOLD })));
++  if (hood) out.push(...hoodDown(g, st, rows[0], cz));
++  return out;
++}
++
++/** Distance from c along d to a closed ring (in the ring's plane). */
++function rayRingAt(ring: Vec3[], c: Vec3, d: Vec3): number | null {
++  let best: number | null = null;
++  for (let k = 0; k < ring.length; k++) {
++    const p = ring[k], q = ring[(k + 1) % ring.length];
++    const ex = q[0] - p[0], ez = q[2] - p[2], den = d[0] * ez - d[2] * ex;
++    if (Math.abs(den) < 1e-12) continue;
++    const t = ((p[0] - c[0]) * ez - (p[2] - c[2]) * ex) / den, s = ((p[0] - c[0]) * d[2] - (p[2] - c[2]) * d[0]) / den;
++    if (t > 0 && s >= -1e-6 && s <= 1 + 1e-6) best = Math.max(best ?? 0, t);
++  }
++  return best;
++}
++
++/** A hood lying down on the shoulders at the back, from the cloak's neck. */
++function hoodDown(g: GCtx, st: GarmentStyle, neckRing: Vec3[], cz: number): GPart[] {
++  const b = g.body, L = b.L;
++  const back = neckRing.filter((p) => p[2] < cz);
++  if (back.length < 6) return [];
++  const rings: Vec3[][] = [];
++  for (let k = 0; k <= 6; k++) {
++    const t = k / 6;
++    rings.push(back.map((p) => {
++      const side = Math.abs(p[0]) / (L.shoulderX + cm(4));
++      return [p[0] * (1 - 0.25 * t), p[1] - cm(15) * t * (1 - 0.5 * side), p[2] - cm(3) - cm(4) * Math.sin(Math.PI * t) * (1 - side)];
++    }));
++  }
++  const mesh = loftRings(rings, { closedAround: false, tileU: 0.3, tileV: 0.3 });
++  const P = mesh.positions, at = new Float32Array(P.length);
++  for (let i = 0; i < P.length; i += 3) at.set([P[i] * 0.35, Math.max(P[i + 1], L.hipY + cm(6)), cz], i);
++  return [{ mesh, material: { ...cloth(g, 'Hood', st, { roughness: 0.85 }), doubleSided: true }, skinAt: at }];
++}
++
++// --- Waistcoat, breeches, apron, shawl --------------------------------------------------------------------------------
++
++function waistcoat(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, sx = b.L.shoulderX;
++  const m = cloth(g, 'Waistcoat', st, { roughness: 0.6 });
++  // Sleeveless, from the hips to the shoulders, cut in a deep V at the front; a little longer in points at the front.
++  const vest = cutShell(b, g.faceVerts, {
++    field: (v) => {
++      if (!isTrunk(v)) return -1;
++      const front = Math.cos(v.tth);
++      const bottom = v.tt - (0.12 - 0.07 * Math.max(0, front) * smooth01(1 - v.ax / (0.5 * sx)));
++      const vee = front > 0 ? (v.ax - 0.36 * sx * smooth01((v.tt - 0.55) / 0.42)) / sx : 1;
++      const arm = (0.92 * sx - v.ax) / sx + (0.72 - v.tt) * 0.8;
++      return Math.min(bottom, 0.99 - v.tt, front > 0.2 && v.tt > 0.55 ? vee : 1, arm);
++    },
++    offset: (v) => cm(1.3) + ((g.worn ?? []).length ? cm(0.7) : 0) + cm(0.6) * Math.max(0, Math.cos(v.tth)) * Math.sin(Math.PI * clamp((v.tt - 0.15) / 0.6, 0, 1)),
++    tile: 0.3, relax: 6,
++  });
++  if (!vest) return [];
++  return [
++    { mesh: vest.mesh, material: m, smooth: true },
++    ...placket(g, vest.mesh, m, { ttV: 0.58, buttons: 5, spacing: cm(4.2), placketTo: 0.14, buttonColor: st.color2 }),
++  ];
++}
++
++function breeches(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body;
++  const m = cloth(g, 'Breeches', st, { roughness: 0.75 });
++  const pants = shell(g, {
++    covers: (v) => (isTrunk(v) && v.t < 0.32) || v.region === REGION.upperleg || (v.region === REGION.lowerleg && v.t < 0.14),
++    offset: (v) => cm(0.9) + (v.region === REGION.upperleg ? cm(1.1) * Math.sin(Math.PI * clamp(v.t, 0, 1)) : 0), tile: 0.3, relax: 4,
++  });
++  const hose = shell(g, {
++    covers: (v) => v.region === REGION.lowerleg && v.t >= 0.1,
++    offset: cm(0.25), tile: 0.2, relax: 2,
++  });
++  const out: GPart[] = [];
++  if (pants) out.push({ mesh: pants.mesh, material: m, hides: pants.covered, smooth: true });
++  if (hose) out.push({ mesh: hose.mesh, material: cloth(g, 'Stockings', { pattern: 'rib', color: st.color2, color2: st.color2 }, { roughness: 0.8 }), hides: hose.covered, smooth: true });
++  // The knee bands, each with a small buckle.
++  out.push(...part(merge([1, -1].map((s) => limbBand(b, REGION.lowerleg, s, 0.12, cm(2.4), cm(0.3), cm(1.2)))), m));
++  return out;
++}
++
++function apron(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, L = b.L, sx = L.shoulderX;
++  const m = { ...cloth(g, 'Apron', st, { roughness: 0.85 }), doubleSided: true };
++  const over = g.worn ?? [];
++  const lift = over.length ? cm(1.6) : cm(1);
++  const bib = cutShell(b, g.faceVerts, {
++    field: (v, p) => isTrunk(v) && p[2] > L.torsoZ ? Math.min((0.42 * sx - v.ax) / sx, 0.78 - v.tt, v.tt - 0.3) : -1,
++    offset: lift, tile: 0.3, relax: 4,
++  });
++  const yTop = torsoY(b, 0.34), yBot = knee(b) - cm(10);
++  let hipX = 0;
++  for (const v of b.verts(REGION.hips)) hipX = Math.max(hipX, Math.abs(b.coords[v * 3]));
++  const low = [...dressPts(b), ...over].filter((q) => Math.abs(q[0]) < hipX + cm(3));
++  const sk = hang(b, low, yTop, yBot, { offset: cm(1.2), flare: 0.01, arc: [-1.25, 1.25], samples: 36 });
++  const out: GPart[] = [];
++  if (bib) out.push({ mesh: bib.mesh, material: m, smooth: true });
++  out.push(...loosePart(b, sk, m, 0.3, 0.3));
++  // Ties round the waist and a strap round the neck.
++  const ring = hullRing(low.filter((q) => Math.abs(q[1] - yTop) < cm(3)), hplane(b, yTop + cm(0.5)), { slab: cm(3), samples: 60, offset: cm(1.6) });
++  const ties = mat('Apron ties', null, { color: st.color2, roughness: 0.8 });
++  if (ring) out.push(...part(cord(ring, cm(0.45), true, 6), ties));
++  const nring = hullRing([...points(b, (v) => v.region === REGION.neck), ...over.filter((q) => q[1] > L.neckY - cm(4))], { origin: [0, L.neckY - cm(1.5), L.torsoZ], normal: v3.norm([0, 1, 0.5]), ref: [0, 0, 1] }, { slab: cm(2), samples: 40, offset: cm(1.2), arc: [1.1, 2 * Math.PI - 1.1] });
++  if (nring) out.push(...part(cord(nring, cm(0.4), false, 5), ties));
++  return out;
++}
++
++/** A shawl over the shoulders, its point down the back and its ends crossed over the chest. */
++function shawl(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, L = b.L;
++  const m = { ...cloth(g, 'Shawl', st, { roughness: 0.9 }), doubleSided: true };
++  const over = [...(g.worn ?? []), ...(g.jacket ?? [])];
++  const sh = cutShell(b, g.faceVerts, {
++    field: (v) => {
++      if (isTrunk(v)) { const back = -Math.cos(v.tth); return v.tt - (0.82 - 0.4 * Math.max(0, back) * (1 - v.ax / L.shoulderX)) ; }
++      if (v.region === REGION.upperarm) return 0.4 - v.t;
++      return -1;
++    },
++    offset: () => cm(1.6) + (over.length ? cm(0.8) : 0), tile: 0.3, relax: 6,
++  });
++  if (!sh) return [];
++  const edge = boundaryChain(sh.mesh, (p) => p[1] < L.neckY - cm(6));
++  return [{ mesh: sh.mesh, material: m, smooth: true }, ...part(edge.length > 8 ? cord(edge, cm(0.5), true, 5) : null, cloth(g, 'Shawl fringe', { pattern: 'solid', color: st.color2, color2: st.color2 }))];
++}
++
++// --- Hats --------------------------------------------------------------------------------------------------------------
++
++interface HeadBand { ring: Vec3[]; c: Vec3; n: Vec3; anchor: Vec3; ref: Vec3 }
++
++/** The band round the head a hat sits on: `at` up the head (0 chin, 1 crown), tilted back by `tilt`. */
++function headBand(b: Body, at = 0.74, tilt = 0.14, off = cm(0.7), S = 64): HeadBand | null {
++  const head = points(b, (v) => v.region === REGION.head);
++  const H = b.L.crownY - b.L.chinY;
++  const n = v3.norm([0, 1, -tilt]);
++  const centre: Vec3 = [0, b.L.chinY + at * H, b.L.headZ];
++  const ring = hullRing(head, { origin: centre, normal: n, ref: [0, 0, 1] }, { slab: cm(2.2), samples: S, offset: off });
++  if (!ring) return null;
++  return { ring, c: centroid(ring), n, anchor: [0, b.L.chinY + 0.8 * H, b.L.headZ], ref: [0, 0, 1] };
++}
++
++/**
++ * A hat turned round its band: each profile point [k, out, up] is the band scaled by k about its centre, pushed `out`
++ * (decimetres) away from it and raised `up` along the band's axis. `bend` moves each ring's centre (by profile index
++ * fraction t), `mod` changes a point by its angle round the head (0 = front) and t.
++ */
++function turned(hb: HeadBand, profile: [number, number, number][], o: { bend?: (t: number) => Vec3; mod?: (a: number, t: number, i: number) => [number, number] } = {}): PolyMesh {
++  const n = profile.length - 1;
++  const rings = profile.map(([k, out, up], i) => {
++    const t = i / n, shift = o.bend ? o.bend(t) : [0, 0, 0] as Vec3;
++    return hb.ring.map((p, j) => {
++      const a = -Math.PI + (2 * Math.PI * j) / hb.ring.length;
++      const [dOut, dUp] = o.mod ? o.mod(a, t, i) : [0, 0];
++      const d = v3.sub(p, hb.c), dir = v3.norm(v3.sub(d, v3.scale(hb.n, v3.dot(d, hb.n))));
++      return v3.add(v3.add(v3.add(hb.c, v3.scale(d, k)), v3.scale(dir, out + dOut)), v3.add(v3.scale(hb.n, up + dUp), shift));
++    });
++  });
++  const m = loftRings(rings, { closedAround: true, tileU: 0.2, tileV: 0.2 });
++  const last = rings[rings.length - 1];
++  return merge([m, capRing(last, true)])!;
++}
++
++const onHead = (hb: HeadBand, m: PolyMesh) => { const at = new Float32Array(m.positions.length); for (let i = 0; i < at.length; i += 3) at.set(hb.anchor, i); return at; };
++const hatPart = (hb: HeadBand, mesh: PolyMesh, material: GPart['material'], extra: Partial<GPart> = {}): GPart =>
++  ({ mesh: orientOutward(mesh, v3.add(hb.c, v3.scale(hb.n, cm(4)))), material: { ...material, doubleSided: true }, headwear: true, skinAt: onHead(hb, mesh), ...extra });
++
++/** A flat brim (closed: up the outer edge and back) from the band out by w, with an edge rolled up by `roll`. */
++const brim = (w: number, roll = 0, th = cm(0.35)): [number, number, number][] => [
++  [1, 0, -th], [1, w * 0.5, -th - roll * 0.1], [1, w, roll - th], [1, w + th, roll], [1, w, roll + th], [1, w * 0.5, th - roll * 0.1 + th], [1, cm(0.2), th * 2],
++];
++
++function topHat(g: GCtx, st: GarmentStyle): GPart[] {
++  const hb = headBand(g.body, 0.74, 0.12); if (!hb) return [];
++  const felt = cloth(g, 'Top hat', st, { roughness: 0.45 });
++  const prof: [number, number, number][] = [...brim(cm(5.2), cm(1.6))];
++  for (let i = 0; i <= 8; i++) prof.push([1, cm(0.2) + cm(0.9) * (i / 8), cm(0.7) + cm(16) * (i / 8)]);
++  prof.push([0.6, cm(0.6), cm(16.8)], [0.2, 0, cm(16.9)]);
++  const crown = turned(hb, prof, { mod: (a, t) => [0, t < 0.4 ? cm(1.4) * Math.sin(a) ** 2 * (1 - t / 0.4) : 0] });
++  const band = turned(hb, [[1, cm(0.45), cm(0.6)], [1, cm(0.65), cm(0.6)], [1, cm(0.75), cm(3.4)], [1, cm(0.55), cm(3.6)]]);
++  return [hatPart(hb, crown, felt), hatPart(hb, band, cloth(g, 'Hat band', { pattern: 'satin', color: st.color2, color2: st.color2 }))];
++}
++
++function bowler(g: GCtx, st: GarmentStyle): GPart[] {
++  const hb = headBand(g.body, 0.74, 0.12); if (!hb) return [];
++  const prof: [number, number, number][] = [...brim(cm(3.8), cm(1.4))];
++  for (let i = 0; i <= 10; i++) { const a = (i / 10) * Math.PI / 2; prof.push([Math.max(0.05, Math.cos(a)), cm(1.1) * Math.cos(a), cm(0.7) + cm(10) * Math.sin(a)]); }
++  const band = turned(hb, [[1, cm(0.6), cm(0.6)], [1, cm(0.85), cm(0.8)], [1, cm(0.9), cm(2.6)], [1, cm(0.7), cm(2.8)]]);
++  return [hatPart(hb, turned(hb, prof), cloth(g, 'Bowler', st, { roughness: 0.5 })), hatPart(hb, band, cloth(g, 'Hat band', { pattern: 'satin', color: st.color2, color2: st.color2 }))];
++}
++
++function wideBrim(g: GCtx, st: GarmentStyle): GPart[] {
++  const hb = headBand(g.body, 0.74, 0.12); if (!hb) return [];
++  const prof: [number, number, number][] = [[1, 0, -cm(0.4)], [1, cm(5), -cm(1.2)], [1, cm(9.5), -cm(2.4)], [1, cm(9.8), -cm(2)], [1, cm(9.5), -cm(1.6)], [1, cm(5), -cm(0.6)], [1, cm(0.2), cm(0.4)]];
++  for (let i = 0; i <= 8; i++) { const t = i / 8; prof.push([1 - 0.25 * t * t, cm(0.4), cm(0.6) + cm(10) * t]); }
++  prof.push([0.4, 0, cm(10.8)]);
++  // The brim dips at the front and back and turns up a little at the sides; the crown is pinched in at the front.
++  const mod = (a: number, t: number, i: number): [number, number] => i > 0 && i < 7 ? [0, (Math.sin(a) ** 2 * cm(2.4) - cm(0.6)) * (Math.abs(i - 3) < 2 ? 1 : 0.5)] : t > 0.7 ? [Math.cos(a) > 0.7 ? -cm(1.2) : 0, Math.abs(Math.sin(a)) < 0.4 ? -cm(1.4) : 0] : [0, 0];
++  const band = turned(hb, [[1, cm(0.5), cm(0.6)], [1, cm(0.75), cm(0.6)], [1, cm(0.75), cm(3)], [1, cm(0.5), cm(3.2)]]);
++  return [hatPart(hb, turned(hb, prof, { mod }), cloth(g, 'Hat', st, { roughness: 0.8 })), hatPart(hb, band, cloth(g, 'Hat band', { pattern: 'solid', color: st.color2, color2: st.color2 }))];
++}
++
++/** Tricorne (three sides of the brim turned up, points front and back-sides) or bicorne (front and back up). */
++function cocked(g: GCtx, st: GarmentStyle, kind: 3 | 2): GPart[] {
++  const hb = headBand(g.body, 0.74, 0.1); if (!hb) return [];
++  const W = kind === 3 ? cm(8) : cm(7);
++  // How far up the brim is turned at each angle: up between the points.
++  const up = (a: number) => kind === 3 ? 1 - Math.abs(Math.cos(1.5 * a)) ** 0.35 : Math.abs(Math.cos(a)) ** 0.6;
++  const prof: [number, number, number][] = [];
++  const steps = 6;
++  for (let i = 0; i <= steps; i++) prof.push([1, (W * i) / steps, -cm(0.3)]);
++  prof.push([1, W + cm(0.3), 0]);
++  for (let i = steps; i >= 0; i--) prof.push([1, (W * i) / steps, cm(0.3)]);
++  const nb = prof.length;
++  for (let i = 0; i <= 8; i++) { const a = (i / 8) * Math.PI / 2; prof.push([Math.max(0.05, Math.cos(a)), cm(0.5) * Math.cos(a), cm(0.6) + cm(9) * Math.sin(a)]); }
++  // Turn the brim up: a point at distance s out goes up by s*sin and in by s*(1-cos) of the turn.
++  const mod = (a: number, _t: number, i: number): [number, number] => {
++    if (i >= nb) return [0, 0];
++    const s = prof[i][1], f = up(a) * (kind === 3 ? 1.35 : 1.45);
++    const h = kind === 2 ? 1 + 0.5 * Math.abs(Math.cos(a)) : 1;
++    return [-s * (1 - Math.cos(f)), s * Math.sin(f) * h];
++  };
++  const out = [hatPart(hb, turned(hb, prof, { mod }), cloth(g, kind === 3 ? 'Tricorne' : 'Bicorne', st, { roughness: 0.7 }))];
++  // Gold braid round the edge of the brim.
++  const edge = hb.ring.map((p, j) => {
++    const a = -Math.PI + (2 * Math.PI * j) / hb.ring.length, [dO, dU] = mod(a, 0, steps + 1);
++    const d = v3.sub(p, hb.c), dir = v3.norm(v3.sub(d, v3.scale(hb.n, v3.dot(d, hb.n))));
++    return v3.add(v3.add(p, v3.scale(dir, W + cm(0.3) + dO)), v3.scale(hb.n, dU));
++  });
++  out.push(hatPart(hb, cord(edge, cm(0.35), true, 5), mat('Braid', null, { ...GOLD, color: st.color2 })));
++  return out;
++}
++
++/** A tall pointed hat: wizard's (stars of the second colour on a wide brim), witch's (bent, crumpled) or a brimless cap. */
++function pointed(g: GCtx, st: GarmentStyle, kind: 'wizard' | 'witch' | 'cap' | 'pilos'): GPart[] {
++  const hb = headBand(g.body, kind === 'pilos' ? 0.78 : 0.74, 0.12); if (!hb) return [];
++  const W = kind === 'witch' ? cm(12) : kind === 'wizard' ? cm(9) : 0;
++  const H = kind === 'witch' ? cm(34) : kind === 'wizard' ? cm(40) : kind === 'cap' ? cm(26) : cm(13);
++  const prof: [number, number, number][] = W ? [...brim(W, cm(0.5), cm(0.3))] : [[1, cm(0.4), -cm(0.6)], [1, cm(0.2), cm(0.4)]];
++  const nb = prof.length;
++  const R = 22;
++  for (let i = 0; i <= R; i++) { const t = i / R; prof.push([Math.max(0.03, (1 - t) ** (kind === 'pilos' ? 0.6 : 1.15)), cm(0.4) * (1 - t), cm(0.5) + H * t]); }
++  // Bend back (wizard a little, the witch's and the cap's tips flop over).
++  const flop = kind === 'witch' ? cm(16) : kind === 'cap' ? cm(14) : kind === 'wizard' ? cm(7) : 0;
++  const bend = (t: number): Vec3 => {
++    const u = Math.max(0, (t * (prof.length - 1) - nb) / R);
++    return [kind === 'cap' ? -flop * 0.3 * u ** 2 : 0, -flop * 0.6 * u ** 2.5, -flop * u ** 2];
++  };
++  const crumple = kind === 'witch' ? (a: number, _t: number, i: number): [number, number] => i > nb ? [cm(0.6) * Math.sin(a * 5 + i * 0.7), 0] : [0, 0] : undefined;
++  const out = [hatPart(hb, turned(hb, prof, { bend, mod: crumple }), cloth(g, 'Hat', st, { roughness: 0.85 }))];
++  if (kind === 'wizard') {
++    // Stars and moons of the second colour, scattered round the cone.
++    const stars: PolyMesh[] = [];
++    for (let k = 0; k < 9; k++) {
++      const a = k * 2.399, t = 0.15 + 0.6 * ((k * 0.37) % 1);
++      const i = nb + Math.round(t * R), [kk, oo, uu] = prof[i], s = bend(i / (prof.length - 1));
++      const j = Math.round(((a % (2 * Math.PI)) / (2 * Math.PI)) * hb.ring.length) % hb.ring.length;
++      const p = hb.ring[j], d = v3.sub(p, hb.c), dir = v3.norm(v3.sub(d, v3.scale(hb.n, v3.dot(d, hb.n))));
++      const at = v3.add(v3.add(v3.add(hb.c, v3.scale(d, kk)), v3.scale(dir, oo + cm(0.25))), v3.add(v3.scale(hb.n, uu), s));
++      stars.push(ellipsoid(frameOf(at, dir, hb.n), [cm(1.3), cm(1.3), cm(0.2)], [0.5, 0.5], 5, 3));
++    }
++    out.push(hatPart(hb, merge(stars)!, mat('Stars', null, { ...GOLD, color: st.color2 })));
++  }
++  if (kind === 'witch') out.push(hatPart(hb, turned(hb, [[1, cm(0.4), cm(0.5)], [1, cm(0.6), cm(0.6)], [0.97, cm(0.55), cm(3.2)], [0.95, cm(0.35), cm(3.4)]]), cloth(g, 'Hat band', { pattern: 'satin', color: st.color2, color2: st.color2 })));
++  return out;
++}
++
++/** A jester's cap: a close hood with two horns that flop out to the sides, a bell at each tip. */
++function jester(g: GCtx, st: GarmentStyle): GPart[] {
++  const hb = headBand(g.body, 0.7, 0.12); if (!hb) return [];
++  const a = cloth(g, 'Jester cap', st, { roughness: 0.75 });
++  const b2 = cloth(g, 'Jester cap 2', { pattern: 'solid', color: st.color2, color2: st.color2 }, { roughness: 0.75 });
++  const cap: [number, number, number][] = [[1, cm(0.5), -cm(1)], [1, cm(0.4), cm(1)]];
++  for (let i = 0; i <= 8; i++) { const t = i / 8; cap.push([Math.max(0.05, Math.cos(t * Math.PI / 2)), cm(0.4), cm(1) + cm(9) * Math.sin(t * Math.PI / 2)]); }
++  const out: GPart[] = [hatPart(hb, turned(hb, cap), a)];
++  const bells: PolyMesh[] = [];
++  for (const s of [1, -1]) {
++    const R = 16, prof: [number, number, number][] = [];
++    for (let i = 0; i <= R; i++) { const t = i / R; prof.push([0.55 * (1 - t) + 0.03, 0, cm(4) + cm(10) * t]); }
++    const bend = (t: number): Vec3 => [s * (cm(8) + cm(16) * t), -cm(14) * t * t, -cm(2) * t];
++    const horn = turned(hb, prof, { bend });
++    out.push(hatPart(hb, horn, s > 0 ? b2 : a));
++    const tip = v3.add(v3.add(hb.c, v3.scale(hb.n, cm(14))), bend(1));
++    bells.push(ellipsoid(frameOf(tip, [0, 0, 1], [0, 1, 0]), [cm(1.6), cm(1.6), cm(1.6)], [0.5, 0.5], 10, 6));
++  }
++  out.push(hatPart(hb, merge(bells)!, mat('Bells', null, { ...GOLD })));
++  return out;
++}
++
++/** A crown (a band with eight points and jewels) or a tiara (a narrow band, its points rising at the front). */
++function crown(g: GCtx, st: GarmentStyle, kind: 'crown' | 'tiara'): GPart[] {
++  const hb = headBand(g.body, kind === 'crown' ? 0.76 : 0.72, 0.16, cm(0.5), 96); if (!hb) return [];
++  const metal = mat(kind === 'crown' ? 'Crown' : 'Tiara', null, { ...GOLD, color: st.color });
++  const H = kind === 'crown' ? cm(4) : cm(1.2);
++  const peak = (a: number) => kind === 'crown' ? cm(5) * Math.max(0, Math.cos(4 * a)) ** 3 : cm(5.5) * Math.max(0, Math.cos(a)) ** 6 * (0.6 + 0.4 * Math.max(0, Math.cos(7 * a)) ** 2);
++  const prof: [number, number, number][] = [[1, cm(0.1), 0], [1, cm(0.45), 0], [1, cm(0.45), H], [1, cm(0.1), H]];
++  const mod = (a: number, _t: number, i: number): [number, number] => i >= 2 ? [cm(0.3) * (peak(a) / cm(5)), peak(a)] : [0, 0];
++  const out: GPart[] = [hatPart(hb, turned(hb, prof, { mod }), metal)];
++  const jewels: PolyMesh[] = [];
++  const count = kind === 'crown' ? 8 : 3;
++  for (let k = 0; k < count; k++) {
++    const a = kind === 'crown' ? (k / count) * Math.PI * 2 - Math.PI : (k - 1) * 0.5;
++    const j = Math.round(((a + Math.PI) / (2 * Math.PI)) * hb.ring.length) % hb.ring.length;
++    const p = hb.ring[j], d = v3.norm(v3.sub(p, hb.c));
++    const at = v3.add(v3.add(p, v3.scale(d, cm(0.75))), v3.scale(hb.n, kind === 'crown' ? H * 0.5 : cm(2.4) * (k === 1 ? 1.4 : 0.7)));
++    jewels.push(ellipsoid(frameOf(at, d, hb.n), [cm(0.9), cm(0.9), cm(0.5)], [0.5, 0.5], 10, 6));
++  }
++  out.push(hatPart(hb, merge(jewels)!, mat('Jewels', null, { color: st.color2, roughness: 0.15, metalness: 0.1 })));
++  return out;
++}
++
++/** A wreath round the head: leaves of the main colour, flowers of the second. */
++function wreath(g: GCtx, st: GarmentStyle, flowers: boolean): GPart[] {
++  const hb = headBand(g.body, 0.8, 0.2, cm(0.9), 48); if (!hb) return [];
++  const leaves: PolyMesh[] = [], blooms: PolyMesh[] = [];
++  hb.ring.forEach((p, j) => {
++    const d = v3.norm(v3.sub(p, hb.c)), along = v3.norm(v3.cross(hb.n, d));
++    for (const s of [1, -1]) {
++      const dir = v3.norm(v3.add(along, v3.add(v3.scale(d, 0.35), v3.scale(hb.n, 0.4 * s))));
++      leaves.push(ellipsoid(frameOf(v3.add(p, v3.scale(dir, cm(1.2))), dir, d), [cm(1.8), cm(0.25), cm(0.8)], [0.5, 0.5], 6, 3));
++    }
++    if (flowers && j % 4 === 0) blooms.push(ellipsoid(frameOf(v3.add(p, v3.scale(d, cm(0.8))), d, hb.n), [cm(1.5), cm(1.5), cm(0.6)], [0.5, 0.5], 8, 4));
++  });
++  const out = [hatPart(hb, merge(leaves)!, mat('Leaves', null, { color: st.color, roughness: 0.7 }))];
++  if (blooms.length) out.push(hatPart(hb, merge(blooms)!, mat('Flowers', null, { color: st.color2, roughness: 0.6 })));
++  return out;
++}
++
++/** Close-fitting headwear grown on the head: a coif, a knitted cap, a hood up, a bonnet, a turban. */
++function headShell(g: GCtx, st: GarmentStyle, kind: 'coif' | 'beanie' | 'hood' | 'bonnet' | 'turban' | 'kerchief'): GPart[] {
++  const b = g.body, L = b.L, H = L.crownY - L.chinY;
++  // The face is left open: an oval round the eyes, nose and mouth (front of the head, below the brow).
++  const face = (v: VInfo) => {
++    if (v.region !== REGION.head) return 1;
++    const front = Math.cos(v.theta);
++    const brow = kind === 'hood' || kind === 'bonnet' ? 0.86 : kind === 'turban' ? 0.72 : 0.78;
++    return front > 0.25 && v.t < brow ? -1 : 1;
++  };
++  const top = kind === 'beanie' ? 0.62 : kind === 'kerchief' ? 0.66 : kind === 'turban' ? 0.6 : kind === 'coif' ? 0.4 : 0;
++  const pattern = kind === 'beanie' ? 'rib' : undefined;
++  const m = { ...cloth(g, kind, pattern ? { ...st, pattern } : st, { roughness: 0.85 }), doubleSided: true };
++  const sh = cutShell(b, g.faceVerts, {
++    field: (v) => {
++      if (v.region === REGION.head) {
++        const f = face(v);
++        if (f < 0) return Math.min(-0.02, (Math.cos(v.theta) - 0.25) * -0.5);
++        return v.t - top;
++      }
++      if (kind === 'hood' && (v.region === REGION.neck || (isTrunk(v) && v.tt > 0.9))) return 0.5;
++      return -1;
++    },
++    offset: (v) => {
++      if (kind === 'turban') return cm(2.2) + cm(1.6) * Math.sin(v.theta * 3 + v.t * 9) ** 2 * smooth01((v.t - 0.6) / 0.2) + cm(2) * smooth01((v.t - 0.75) / 0.2);
++      if (kind === 'hood') return cm(2.4) + (v.region === REGION.head ? cm(1.5) * Math.max(0, -Math.cos(v.theta)) * v.t : cm(1));
++      if (kind === 'bonnet') return cm(1.8) + cm(1.2) * Math.max(0, -Math.cos(v.theta));
++      if (kind === 'beanie') return cm(1.1) + cm(0.8) * smooth01((v.t - 0.85) / 0.15);
++      return cm(1.0);
++    },
++    tile: 0.25, relax: 5,
++  });
++  if (!sh) return [];
++  const out: GPart[] = [{ mesh: sh.mesh, material: m, hidesHair: kind !== 'kerchief', headwear: true, smooth: true }];
++  if (kind === 'bonnet') {
++    // The brim: a stiff band standing forward round the face, and ribbons tied under the chin.
++    const edge = boundaryChain(sh.mesh, (p) => p[2] > L.headZ && p[1] > L.chinY + 0.3 * H);
++    if (edge.length > 8) {
++      const c = centroid(edge);
++      const rings = [0, 1, 2, 3].map((k) => edge.map((p) => v3.add(p, v3.add(v3.scale(v3.norm(v3.sub(p, c)), cm(1.4) * k), [0, 0, cm(1.6) * k]))));
++      out.push({ mesh: loftRings(rings, { closedAround: false, tileU: 0.2, tileV: 0.2 }), material: m, headwear: true });
++    }
++    const chin: Vec3 = [0, L.chinY - cm(1.5), L.headZ + cm(3)];
++    const ribbon = merge([1, -1].map((s) => cord([[s * cm(6), L.chinY + 0.4 * H, L.headZ + cm(1)], [s * cm(4), L.chinY + cm(1), L.headZ + cm(3)], chin, [s * cm(1.2), chin[1] - cm(6), chin[2] + cm(0.6)]], cm(0.5), false, 5)));
++    out.push(...part(ribbon, mat('Bonnet ribbon', null, { color: st.color2, roughness: 0.5 })));
++  }
++  if (kind === 'kerchief') {
++    const knot: Vec3 = [0, L.chinY + 0.45 * H, L.headZ - cm(9.5)];
++    out.push(...part(merge([ellipsoid(frameOf(knot, [0, 0, -1], [0, 1, 0]), [cm(2), cm(1.5), cm(1.2)], [0.5, 0.5], 8, 5),
++      cord([knot, v3.add(knot, [cm(1.5), -cm(6), -cm(1)])], cm(1), false, 5), cord([knot, v3.add(knot, [-cm(2), -cm(5), -cm(1.2)])], cm(1), false, 5)]), m));
++  }
++  return out;
++}
++
++
++/** A flat cap: a soft crown pulled forward over a short stiff peak. */
++function flatCap(g: GCtx, st: GarmentStyle): GPart[] {
++  const hb = headBand(g.body, 0.76, 0.16); if (!hb) return [];
++  const prof: [number, number, number][] = [[1, cm(0.3), -cm(0.4)], [1, cm(0.6), cm(0.8)]];
++  for (let i = 1; i <= 8; i++) { const a = (i / 8) * Math.PI / 2; prof.push([Math.max(0.05, Math.cos(a)), cm(1.4) * Math.cos(a), cm(0.8) + cm(5.5) * Math.sin(a)]); }
++  // The crown is pulled forward: its front comes down and out over the peak.
++  const mod = (a: number, _t: number, i: number): [number, number] => { const f = Math.max(0, Math.cos(a)); return i > 1 ? [cm(2.2) * f * Math.sin((Math.PI * (i - 1)) / 9), -cm(1.6) * f * (i / 9)] : [0, 0]; };
++  const crownM = turned(hb, prof, { mod });
++  // The peak: a stiff curved half-disc at the front, sloping down a little.
++  const rows: Vec3[][] = [];
++  const n = hb.ring.length;
++  for (let k = 0; k <= 4; k++) {
++    const row: Vec3[] = [];
++    for (let j = 0; j < n; j++) {
++      const a = -Math.PI + (2 * Math.PI * j) / n;
++      if (Math.abs(a) > 1.25) continue;
++      const p = hb.ring[j], d = v3.norm(v3.sub(p, hb.c)), w = cm(6) * Math.cos(a * 1.1) * (k / 4);
++      row.push(v3.add(v3.add(p, v3.scale(d, cm(0.4) + w)), v3.scale(hb.n, -cm(0.3) - w * 0.25)));
++    }
++    rows.push(row);
++  }
++  const peak = loftRings(rows, { closedAround: false, tileU: 0.2, tileV: 0.2 });
++  const m = cloth(g, 'Flat cap', st, { roughness: 0.85 });
++  return [hatPart(hb, crownM, m), hatPart(hb, peak, m)];
++}
++
++const HAT = (id: string, label: string, patterns: GarmentDef['patterns'], color: string, color2: string, build: GarmentDef['build']): GarmentDef => ({ id, label, slot: 'hat', patterns, color, color2, build });
++const ACC = (id: string, label: string, patterns: GarmentDef['patterns'], color: string, color2: string, build: GarmentDef['build']): GarmentDef => ({ id, label, slot: 'acc', patterns, color, color2, build });
++
++export const PERIOD: GarmentDef[] = [
++  // Gowns and robes (tops that run to the floor).
++  { id: 'period_gown', label: 'Long gown (square neck, long sleeves)', slot: 'top', fullLength: true, patterns: ['velvet', 'damask', 'satin', 'linen', 'solid'], color: '#5a2a5e', color2: '#d9b25a',
++    build: (g, st) => gown(g, st, { neck: 'square', sleeves: 'long', waist: 0.4, flare: 0.05, ease: cm(0.4), trim: true, sash: true, label: 'Gown' }) },
++  { id: 'high_gown', label: 'Long gown (high collar, long sleeves)', slot: 'top', fullLength: true, patterns: ['satin', 'damask', 'velvet', 'striped', 'solid'], color: '#2a3a5a', color2: '#e8e2d4',
++    build: (g, st) => gown(g, st, { neck: 'high', sleeves: 'long', waist: 0.38, flare: 0.06, ease: cm(0.3), trim: true, label: 'Gown' }) },
++  { id: 'ball_gown', label: 'Ball gown (puffed sleeves, full skirt)', slot: 'top', fullLength: true, patterns: ['satin', 'lace', 'damask', 'solid'], color: '#c9a0c8', color2: '#f4ecf4',
++    build: (g, st) => gown(g, st, { neck: 'boat', sleeves: 'puff', waist: 0.4, flare: 0.11, ease: cm(0.2), trim: true, sash: true, label: 'Ball gown' }) },
++  { id: 'empire_gown', label: 'High-waisted gown (short sleeves)', slot: 'top', fullLength: true, patterns: ['linen', 'satin', 'solid', 'striped'], color: '#eee8dc', color2: '#7a9cc0',
++    build: (g, st) => gown(g, st, { neck: 'round', sleeves: 'puff', waist: 0.64, flare: 0.025, ease: cm(0.5), sash: true, label: 'Gown' }) },
++  { id: 'peasant_dress', label: 'Plain long dress (round neck)', slot: 'top', fullLength: true, patterns: ['linen', 'solid', 'striped'], color: '#6e5a42', color2: '#d8cdb4',
++    build: (g, st) => gown(g, st, { neck: 'round', sleeves: 'long', waist: 0.4, flare: 0.035, ease: cm(1.0), label: 'Dress' }) },
++  { id: 'wide_robe', label: 'Robe (wide sleeves, to the floor)', slot: 'top', fullLength: true, patterns: ['velvet', 'linen', 'damask', 'solid'], color: '#2a2f6a', color2: '#d9b25a',
++    build: (g, st) => gown(g, st, { neck: 'round', sleeves: 'bell', waist: 0.5, flare: 0.03, ease: cm(2.0), trim: true, sash: true, label: 'Robe' }) },
++  { id: 'toga_robe', label: 'Tunic robe (bare arms, to the floor)', slot: 'top', fullLength: true, patterns: ['linen', 'solid'], color: '#efe9dc', color2: '#8a2a2a',
++    build: (g, st) => gown(g, st, { neck: 'boat', sleeves: 'none', waist: 0.42, flare: 0.03, ease: cm(1.4), trim: true, sash: true, label: 'Tunic' }) },
++  // Over everything.
++  ACC('cloak', 'Hooded cloak (to the calf)', ['solid', 'velvet', 'linen'], '#2f3a2c', '#6a1f22', (g, st) => cloak(g, st, 'long', true)),
++  ACC('long_cloak', 'Cloak (to the calf)', ['solid', 'velvet', 'linen'], '#1c1c22', '#7a1418', (g, st) => cloak(g, st, 'long', false)),
++  ACC('cape', 'Cape (to the hip)', ['velvet', 'solid', 'satin'], '#7a1418', '#d9b25a', (g, st) => cloak(g, st, 'short', false)),
++  ACC('shawl', 'Shawl', ['solid', 'lace', 'linen'], '#7a5a6e', '#e8dcc8', shawl),
++  ACC('apron_bib', 'Bib apron', ['linen', 'solid', 'striped'], '#ece6d8', '#ece6d8', apron),
++  { id: 'waistcoat', label: 'Waistcoat (buttoned)', slot: 'acc', patterns: ['damask', 'satin', 'suiting', 'velvet', 'solid'], color: '#6a2a2a', color2: '#d9b25a', build: waistcoat },
++  { id: 'breeches', label: 'Knee breeches & stockings', slot: 'bottom', patterns: ['suiting', 'velvet', 'linen', 'solid'], color: '#3a3026', color2: '#ece8de', build: breeches },
++  // Hats.
++  HAT('top_hat', 'Top hat', ['solid', 'velvet'], '#141414', '#2a2a2a', topHat),
++  HAT('flat_cap', 'Flat cap', ['solid', 'suiting', 'striped'], '#4a4238', '#4a4238', flatCap),
++  HAT('bowler', 'Bowler hat', ['solid'], '#1a1714', '#2c2620', bowler),
++  HAT('wide_brim', 'Wide-brimmed hat', ['solid', 'straw', 'leather'], '#3a2e22', '#1a1410', wideBrim),
++  HAT('tricorne', 'Tricorne hat', ['solid', 'velvet'], '#1a1a1e', '#d9b25a', (g, st) => cocked(g, st, 3)),
++  HAT('bicorne', 'Bicorne hat', ['solid', 'velvet'], '#14161e', '#d9b25a', (g, st) => cocked(g, st, 2)),
++  HAT('wizard_hat', "Wizard's hat", ['velvet', 'solid'], '#23285e', '#e8c860', (g, st) => pointed(g, st, 'wizard')),
++  HAT('witch_hat', "Witch's hat", ['solid', 'velvet'], '#16141a', '#6a3a8a', (g, st) => pointed(g, st, 'witch')),
++  HAT('pointed_cap', 'Pointed cap', ['solid', 'velvet'], '#2a7a3a', '#4aa05a', (g, st) => pointed(g, st, 'cap')),
++  HAT('pilos', 'Felt cap (pilos)', ['solid'], '#8a6a46', '#6a5236', (g, st) => pointed(g, st, 'pilos')),
++  HAT('jester_cap', "Jester's cap", ['solid', 'velvet'], '#b3141c', '#e8c030', jester),
++  HAT('crown', 'Crown', ['solid'], '#d9a441', '#b0102a', (g, st) => crown(g, st, 'crown')),
++  HAT('tiara', 'Tiara', ['solid'], '#d8dde4', '#7ab0e8', (g, st) => crown(g, st, 'tiara')),
++  HAT('flower_crown', 'Flower crown', ['solid'], '#4a7a3a', '#f0a0c0', (g, st) => wreath(g, st, true)),
++  HAT('laurel', 'Laurel wreath', ['solid'], '#5a7a2a', '#5a7a2a', (g, st) => wreath(g, st, false)),
++  HAT('bonnet', 'Bonnet', ['solid', 'straw', 'linen'], '#e8dcc0', '#8a4a6a', (g, st) => headShell(g, st, 'bonnet')),
++  HAT('coif', 'Coif (close cap)', ['linen', 'solid'], '#ece8de', '#ece8de', (g, st) => headShell(g, st, 'coif')),
++  HAT('knit_cap', 'Knitted cap', ['solid'], '#7a2a2a', '#ece8de', (g, st) => headShell(g, st, 'beanie')),
++  HAT('hood_up', 'Hood (up)', ['solid', 'velvet', 'linen'], '#2f3a2c', '#2f3a2c', (g, st) => headShell(g, st, 'hood')),
++  HAT('turban', 'Turban', ['solid', 'satin', 'linen'], '#e8e2d4', '#b0102a', (g, st) => headShell(g, st, 'turban')),
++  HAT('kerchief', 'Head kerchief', ['solid', 'linen', 'striped'], '#a02a2a', '#a02a2a', (g, st) => headShell(g, st, 'kerchief')),
++];
+diff --git a/src/core/garments/santa.ts b/src/core/garments/santa.ts
+new file mode 100644
+index 0000000..8a43b09
+--- /dev/null
++++ b/src/core/garments/santa.ts
+@@ -0,0 +1,326 @@
++/**
++ * A Father Christmas suit: a red velvet coat to mid-thigh with plush white fur down the front, round the hem, the
++ * cuffs and the collar, a broad black belt with a big gold buckle; matching trousers; a stocking cap with a fur brim
++ * that flops over to one side with a fur pom-pom; and tall black boots with turned-down tops.
++ */
++import type { PolyMesh } from '../geometry';
++import type { Vec3 } from '../math';
++import { cm, noise3, REGION } from './body';
++import { crotchY, dressPts, knee } from './drape';
++import { cloth, GOLD, hplane, isTrunk, mat, points, ringAt, shellPart, torsoY, Y, type GarmentDef, type GarmentStyle, type GCtx, type GPart } from './kit';
++import { capRing, feetMask, last, rigidFeet, soleOutline } from './last';
++import { Caster } from './project';
++import { cord, frameOf, hullRing, loftRings, merge, orientOutward, rayRing, solidBand, v3 } from './ring';
++import { buildShell, cutShell } from './shell';
++
++const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
++const smooth01 = (x: number) => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t); };
++/** A skirt's skin: fitted at the waist, swinging with the thighs below (from ara3d's gowns). */
++function skirtMix(b: import('./body').Body, P: Float32Array, hem: number, reach = 1, across = cm(8)): GPart['skinMix'] {
++  const n = P.length / 3, hip = b.L.hipY;
++  const fill = (p: Vec3) => { const a = new Float32Array(P.length); for (let i = 0; i < n; i++) a.set(p, i * 3); return a; };
++  const thigh = (s: number) => { const [a, c] = b.axis(REGION.upperleg, s); return v3.lerp(a, c, clamp01((a[1] - hem) / (a[1] - c[1]))); };
++  const own = new Float32Array(n), pelvis = new Float32Array(n), left = new Float32Array(n), right = new Float32Array(n);
++  for (let i = 0; i < n; i++) {
++    const x = P[i * 3], y = P[i * 3 + 1];
++    const fitted = smooth01((y - hip + cm(6)) / cm(10));
++    const swing = reach * smooth01((hip - y) / (hip - hem)), wl = smooth01((x + across / 2) / across);
++    own[i] = fitted; pelvis[i] = (1 - fitted) * (1 - swing); left[i] = (1 - fitted) * swing * wl; right[i] = (1 - fitted) * swing * (1 - wl);
++  }
++  return [{ at: P, amount: own }, { at: fill([0, hip + cm(9), b.L.torsoZ]), amount: pelvis }, { at: fill(thigh(1)), amount: left }, { at: fill(thigh(-1)), amount: right }];
++}
++
++const centroid = (r: Vec3[]): Vec3 => r.reduce<Vec3>((c, p) => v3.add(c, v3.scale(p, 1 / r.length)), [0, 0, 0]);
++
++/** Fur's colours: a warm white, the deeper colour of the pile between the tufts. */
++const FUR = '#ebe6dc', FUR_DEEP = '#cfc7b8';
++const fur = (g: GCtx, name: string) => cloth(g, name, { pattern: 'shearling', color: FUR, color2: FUR_DEEP }, { roughness: 1 });
++
++/**
++ * How far plush fur stands off at a point: its full depth `thick` across the middle of the band, rounding off to the
++ * edges (s from 0 to 1 across), in soft uneven tufts.
++ */
++function pile(p: Vec3, s: number, thick: number): number {
++  const round = Math.pow(Math.sin(Math.PI * (0.04 + 0.92 * clamp01(s))), 0.5);
++  const tufts = 0.82 + 0.3 * noise3(p[0] * 3.1 + 7, p[1] * 3.1, p[2] * 3.1) + 0.12 * noise3(p[0] * 11, p[1] * 11 + 3, p[2] * 11);
++  return thick * round * tufts;
++}
++
++/**
++ * A plush band round something (a hem, a cuff, a collar, a hat's brim): rings in order across the band (each a loop
++ * with the same number of points) lifted off their own middle by the pile, and tucked back in at each edge.
++ */
++function plushRings(base: Vec3[][], thick: number): PolyMesh {
++  const n = base.length;
++  const lift = (ring: Vec3[], s: number, extra: number) => {
++    const c = centroid(ring);
++    return ring.map((p) => v3.madd(p, v3.norm(v3.sub(p, c)), s < 0 ? extra : pile(p, s, thick) + extra));
++  };
++  const rings = [lift(base[0], -1, -cm(0.3)), ...base.map((r, i) => lift(r, i / (n - 1), 0)), lift(base[n - 1], -1, -cm(0.3))];
++  const all = rings.flat();
++  return orientOutward(loftRings(rings, { closedAround: true, tileU: 0.12, tileV: 0.12 }), centroid(all));
++}
++
++/**
++ * A plush strip down the front of something already built (`surface`, cast from the front): `half` wide each side of
++ * the middle, from yTop down to yBot.
++ */
++function plushStrip(surface: Caster, half: number, yTop: number, yBot: number, thick: number): PolyMesh | null {
++  const cols = 11, rows = Math.max(4, Math.ceil((yTop - yBot) / cm(1.5)));
++  const grid: Vec3[][] = [];
++  let prev: { p: Vec3; n: Vec3 }[] = [];
++  for (let i = 0; i <= rows; i++) {
++    const y = yTop + ((yBot - yTop) * i) / rows, row: { p: Vec3; n: Vec3 }[] = [];
++    for (let j = 0; j <= cols; j++) {
++      const x = -half + (2 * half * j) / cols, h = surface.hit(x, y);
++      row.push(h ? { p: h.p, n: v3.norm([h.n[0] * 0.5, h.n[1] * 0.3, Math.max(0.3, h.n[2])]) } : prev[j] ? { p: [x, y, prev[j].p[2]], n: prev[j].n } : { p: [x, y, 0], n: [0, 0, 1] });
++    }
++    if (row.some((q) => q.p[2] === 0) && !prev.length) continue;
++    grid.push(row.map((q, j) => ({ p: v3.madd(q.p, q.n, pile(q.p, j / cols, thick) + cm(0.15)), n: q.n })).map((q) => q.p));
++    // The edges tuck back down to the surface.
++    const last = grid[grid.length - 1];
++    last.unshift(v3.madd(row[0].p, row[0].n, -cm(0.2)));
++    last.push(v3.madd(row[cols].p, row[cols].n, -cm(0.2)));
++    prev = row;
++  }
++  if (grid.length < 2) return null;
++  // Rows run down the strip, each across it.
++  return orientOutward(loftRings(grid, { closedAround: false, tileU: 0.12, tileV: 0.12 }), [0, (yTop + yBot) / 2, -cm(20)]);
++}
++
++/** The coat: body and sleeves, a skirt to mid-thigh, its fur and its belt. */
++function santaCoat(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, L = b.L;
++  const velvet = cloth(g, 'Coat', st, { roughness: 0.88 });
++  // The body and sleeves: from just below the belt to the base of the neck, the sleeves to the wrists.
++  const coat = cutShell(b, g.faceVerts, {
++    field: (v) => {
++      if (isTrunk(v)) return Math.min(v.tt - 0.2, 1.01 - v.tt);
++      if (v.region === REGION.upperarm) return 1;
++      if (v.region === REGION.lowerarm) return 0.95 - v.t;
++      return -1;
++    },
++    // Padded over the belly (round at the front, from below the chest to the belt and on down under the skirt) and a
++    // little over the chest, so the cloth bridges it smoothly.
++    offset: (v) => cm(2.0) + (v.region === REGION.lowerarm ? cm(0.6) * v.t : 0) +
++      (isTrunk(v) ? (cm(5.5) * Math.sin(Math.PI * clamp01((v.tt - 0.1) / 0.62)) ** 1.5 + cm(1.6) * Math.sin(Math.PI * clamp01((v.tt - 0.45) / 0.5))) * Math.max(0, Math.cos(v.theta)) ** 2 : 0),
++    tile: 0.3, relax: 7,
++  });
++  if (!coat) return [];
++  const parts: GPart[] = [{ mesh: coat.mesh, material: velvet, hides: coat.covered, smooth: true }];
++  // The skirt: from the belt to mid-thigh, all the way round, lying over the coat at the top and the belly and hips
++  // (and the trousers) below, falling straight from the widest point and flaring a little.
++  // (The coat's trunk, not its sleeves, which hang beside the hips.)
++  let hipX = 0;
++  for (const v of b.verts(REGION.hips)) hipX = Math.max(hipX, Math.abs(b.coords[v * 3]));
++  const cp = coat.mesh.positions, coatPts: Vec3[] = [];
++  for (let i = 0; i < cp.length; i += 3) if (cp[i + 1] < torsoY(b, 0.4) && Math.abs(cp[i]) < hipX + cm(3)) coatPts.push([cp[i], cp[i + 1], cp[i + 2]]);
++  const yTop = torsoY(b, 0.28), crotch = crotchY(b), yEnd = crotch - 0.45 * (crotch - knee(b));
++  const src = [...dressPts(b), ...(g.worn ?? []), ...coatPts];
++  const c: Vec3 = [0, 0, L.torsoZ], M = 72, step = cm(1);
++  const rows: Vec3[][] = [];
++  let prevR: number[] = [];
++  for (let y = yTop; y >= yEnd - 1e-6; y -= step) {
++    const near = src.filter((q) => Math.abs(q[1] - y) < cm(2.5));
++    const h = hullRing(near, hplane(b, y), { slab: cm(2.5), samples: 96, offset: cm(1.2) });
++    const row: Vec3[] = [], rr: number[] = [];
++    for (let j = 0; j < M; j++) {
++      const a = -Math.PI + (2 * Math.PI * j) / M, d: Vec3 = [Math.sin(a), 0, Math.cos(a)];
++      const hr = h ? rayRing(h, [c[0], y, c[2]], d) ?? 0 : 0;
++      const rad = Math.max(prevR.length ? prevR[j] + step * 0.1 : 0, hr);
++      rr.push(rad);
++      // Soft folds, deepening toward the hem.
++      const depth = (yTop - y) / (yTop - yEnd), fold = rad * (1 + 0.035 * depth * Math.sin(a * 7 + 0.8 * Math.sin(a * 3)));
++      row.push([c[0] + d[0] * fold, y, c[2] + d[2] * fold]);
++    }
++    prevR = rr;
++    rows.push(row);
++  }
++  // Even out the columns round the body (the hull's facets).
++  for (const row of rows)
++    for (let it = 0; it < 3; it++) {
++      const was = row.map((q) => [...q] as Vec3);
++      for (let j = 0; j < M; j++) row[j] = v3.scale(v3.add(v3.add(was[(j + M - 1) % M], v3.scale(was[j], 2)), was[(j + 1) % M]), 0.25);
++    }
++  const skirt = orientOutward(loftRings(rows, { closedAround: true, tileU: 0.3, tileV: 0.3 }), [0, (yTop + yEnd) / 2, L.torsoZ]);
++  // The skirt, its hem and the front strip move as one: fitted at the belt, below it shared smoothly between the
++  // pelvis and each thigh (most of the way to the thigh at the hem), and from one thigh to the other gradually across
++  // the whole front and back, so nothing tears or juts out at the middle as the legs part.
++  const moves = (m: PolyMesh) => skirtMix(b, m.positions, yEnd, 0.8, 2 * hipX);
++  parts.push({ mesh: skirt, material: velvet, skinMix: moves(skirt) });
++  const plush = fur(g, 'Fur trim');
++  // Round the hem: the bottom 11 cm of the skirt.
++  const hemRows = rows.slice(-12);
++  const hem = plushRings(hemRows, cm(2.3));
++  parts.push({ mesh: hem, material: plush, skinMix: moves(hem) });
++  // Down the front, from the collar to the hem.
++  const front = new Caster(merge([coat.mesh, skirt])!, null, () => true, 'front');
++  const strip = plushStrip(front, cm(4.6), L.neckY - cm(1), yEnd + cm(9), cm(2.2));
++  if (strip) parts.push({ mesh: strip, material: plush, skinMix: moves(strip) });
++  // The cuffs: over the ends of the sleeves.
++  for (const s of [1, -1]) {
++    const [a0, a1] = b.axis(REGION.lowerarm, s), pts = b.verts(REGION.lowerarm, s).map((v) => b.p(v));
++    const base: Vec3[][] = [];
++    for (let k = 0; k <= 6; k++) {
++      const t = 0.79 + 0.17 * (k / 6);
++      const r = hullRing(pts, { origin: v3.lerp(a0, a1, t), normal: v3.sub(a1, a0) }, { slab: cm(1.4), samples: 32, offset: cm(2.7) + cm(0.6) * t });
++      if (r) base.push(r);
++    }
++    if (base.length > 3) parts.push({ mesh: plushRings(base, cm(1.9)), material: plush });
++  }
++  // The collar: a plush roll round the base of the neck, lower at the front.
++  const neck = points(b, (v) => v.region === REGION.neck || (isTrunk(v) && v.tt > 0.92));
++  let nz = 0;
++  for (const v of b.verts(REGION.neck)) nz += b.coords[v * 3 + 2] / b.verts(REGION.neck).length;
++  const tilt = v3.norm([0, 1, 0.42]), collarBase: Vec3[][] = [];
++  for (let k = 0; k <= 4; k++) {
++    const r = hullRing(neck, { origin: [0, L.neckY - cm(1.5) + cm(1) * k, nz], normal: tilt, ref: [0, 0, 1] }, { slab: cm(1.2), samples: 48, offset: cm(2.2) });
++    if (r) collarBase.push(r);
++  }
++  if (collarBase.length > 3) parts.push({ mesh: plushRings(collarBase, cm(1.5)), material: plush });
++  // The belt: broad black leather over the coat, the fur and the top of the skirt, with a big square gold buckle.
++  const beltY = torsoY(b, 0.3);
++  const under = [...coatPts, ...rows.slice(0, 8).flat(), ...(strip ? Array.from({ length: strip.positions.length / 3 }, (_, i) => [strip.positions[i * 3], strip.positions[i * 3 + 1], strip.positions[i * 3 + 2]] as Vec3) : [])];
++  const beltPlane = hplane(b, beltY);
++  const band = solidBand(under, beltPlane, cm(7.5), cm(0.6), cm(0.2), { samples: 72, tileU: 0.1, slab: cm(4) });
++  if (band) parts.push({ mesh: band, material: cloth(g, 'Belt', { pattern: 'leather', color: '#121110', color2: '#000000' }, { roughness: 0.38 }) });
++  const ring = hullRing(under, beltPlane, { slab: cm(4), samples: 72, offset: cm(0.9) });
++  if (ring) {
++    const f = ringAt(ring, 0), fr = frameOf(v3.madd(f.p, f.out, cm(0.3)), f.out, Y);
++    const w = cm(5.6), h = cm(4.8), rr = cm(1.4), loop: Vec3[] = [];
++    // A rounded square, corner by corner.
++    for (const [cx, cy, a0] of [[w - rr, h - rr, 0], [-(w - rr), h - rr, Math.PI / 2], [-(w - rr), -(h - rr), Math.PI], [w - rr, -(h - rr), 1.5 * Math.PI]] as const)
++      for (let k = 0; k <= 4; k++) {
++        const a = a0 + (k / 4) * (Math.PI / 2);
++        loop.push(v3.add(fr.o, v3.add(v3.scale(fr.x, cx + Math.cos(a) * rr), v3.scale(fr.y, cy + Math.sin(a) * rr))));
++      }
++    const frameBar = cord(loop, cm(0.75), true, 10);
++    // The prong across the middle, from one side of the frame, and the bar it hinges on.
++    const prong = cord([v3.add(fr.o, v3.scale(fr.x, -(w - cm(0.6)))), v3.madd(v3.add(fr.o, v3.scale(fr.x, cm(1.4))), fr.z, cm(0.25))], cm(0.38), false, 8);
++    parts.push({ mesh: merge([frameBar, prong])!, material: mat('Belt buckle', null, { ...GOLD, roughness: 0.26 }) });
++  }
++  return parts;
++}
++
++/** Trousers in the coat's velvet, roomy, tucked into the boots. */
++function santaTrousers(g: GCtx, st: GarmentStyle): GPart[] {
++  return shellPart(g, {
++    covers: (v) => (isTrunk(v) && v.t < 0.3) || v.region === REGION.upperleg || (v.region === REGION.lowerleg && v.t < 0.6),
++    offset: (v) => cm(1.2) + (v.region === REGION.lowerleg ? cm(0.4) : 0), tile: 0.3, relax: 3,
++  }, cloth(g, 'Trousers', st, { roughness: 0.8 }));
++}
++
++/**
++ * The stocking cap: a plush fur brim round the head, and a velvet cap rising from it that bends over to the back and
++ * the wearer's right, its tip hanging down beside the head with a fur pom-pom.
++ */
++function santaHat(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, H = b.L.crownY - b.L.chinY;
++  const head = points(b, (v) => v.region === REGION.head);
++  const n = v3.norm([0, 1, -0.3]), centre: Vec3 = [0, b.L.chinY + 0.8 * H, b.L.headZ];
++  // The brim: one ring round the widest part of the head across its height, repeated up the band.
++  const brimRing = hullRing(head, { origin: centre, normal: n, ref: [0, 0, 1] }, { slab: cm(3.2), samples: 48, offset: cm(0.7) });
++  if (!brimRing) return [];
++  const brimBase: Vec3[][] = [];
++  for (let k = 0; k <= 6; k++) brimBase.push(brimRing.map((p) => v3.madd(p, n, -cm(2.4) + cm(4.8) * (k / 6))));
++  const brim = plushRings(brimBase, cm(2.1));
++  // The cap's middle line: up from the brim, over and down (a cubic curve), and its cross-section shrinking to a point.
++  const c0 = v3.madd(centroid(brimRing), n, cm(2)), side = v3.norm([-0.55, 0, -0.84]);
++  const P = [c0, v3.madd(c0, n, cm(12)), v3.add(v3.madd(c0, n, cm(16)), v3.scale(side, cm(15))), v3.add(v3.madd(c0, n, -cm(1)), v3.scale(side, cm(25)))];
++  const bez = (t: number): Vec3 => {
++    const u = 1 - t;
++    return v3.add(v3.add(v3.scale(P[0], u * u * u), v3.scale(P[1], 3 * u * u * t)), v3.add(v3.scale(P[2], 3 * u * t * t), v3.scale(P[3], t * t * t)));
++  };
++  // The brim ring's shape in the brim's plane, carried along the line (turning with it as little as it can).
++  let fx = v3.norm(v3.cross(Y, [0, 0, 1])), fz = v3.cross(fx, n);
++  fx = v3.norm(v3.cross(n, fz));
++  const shape = brimRing.map((p) => { const d = v3.sub(p, centroid(brimRing)); return [v3.dot(d, fx), v3.dot(d, fz)] as [number, number]; });
++  const R = 28, rings: Vec3[][] = [];
++  let T = n, ux = fx, uz = fz;
++  for (let i = 0; i <= R; i++) {
++    const t = i / R, p = bez(t), next = bez(Math.min(1, t + 1e-3)), prev = bez(Math.max(0, t - 1e-3));
++    const T1 = v3.norm(v3.sub(next, prev));
++    // Turn the frame by the smallest rotation taking the last direction to this one.
++    const axis = v3.cross(T, T1), sin = v3.len(axis);
++    if (sin > 1e-6) {
++      const k = v3.scale(axis, 1 / sin), cos = v3.dot(T, T1);
++      const rot = (q: Vec3) => v3.add(v3.add(v3.scale(q, cos), v3.scale(v3.cross(k, q), sin)), v3.scale(k, v3.dot(k, q) * (1 - cos)));
++      ux = rot(ux); uz = rot(uz);
++    }
++    T = T1;
++    // Full width at the brim, narrowing fast at first, then slowly to the tip; soft folds where it bends.
++    const k = 0.05 + 0.95 * Math.pow(1 - t, 1.15) * (1 + 0.06 * Math.sin(t * Math.PI));
++    rings.push(shape.map(([a, c], j) => {
++      const fold = 1 + 0.035 * Math.sin((j / shape.length) * Math.PI * 6 + t * 7) * Math.sin(Math.PI * t);
++      return v3.add(p, v3.add(v3.scale(ux, a * k * fold), v3.scale(uz, c * k * fold)));
++    }));
++  }
++  const capMesh = merge([loftRings(rings, { closedAround: true, tileU: 0.25, tileV: 0.25 }), capRing(rings[R], true)])!;
++  const cap = orientOutward(capMesh, bez(0.5));
++  // The pom-pom: a ball of fur at the tip, tufted.
++  const tip = bez(1), lat: Vec3[][] = [];
++  for (let i = 0; i <= 24; i++) {
++    const phi = 0.02 + (Math.PI - 0.04) * (i / 24), row: Vec3[] = [];
++    for (let j = 0; j < 40; j++) { const th = (j / 40) * Math.PI * 2; row.push([tip[0] + Math.sin(phi) * Math.cos(th) * cm(4.8), tip[1] + Math.cos(phi) * cm(4.6), tip[2] + Math.sin(phi) * Math.sin(th) * cm(4.8)]); }
++    lat.push(row);
++  }
++  const ball = merge([loftRings(lat, { closedAround: true, tileU: 0.06, tileV: 0.06 }), capRing(lat[0], true), capRing(lat[24], false)])!;
++  const bp = new Float32Array(ball.positions);
++  for (let i = 0; i < bp.length; i += 3) {
++    const q: Vec3 = [bp[i], bp[i + 1], bp[i + 2]], d = v3.norm(v3.sub(q, tip));
++    const lump = cm(1.3) * (noise3(q[0] * 6, q[1] * 6, q[2] * 6) - 0.5) + cm(0.35) * (noise3(q[0] * 16 + 2, q[1] * 16, q[2] * 16) - 0.5);
++    for (let k = 0; k < 3; k++) bp[i + k] += d[k] * lump;
++  }
++  ball.positions = bp;
++  const pom = orientOutward(ball, tip);
++  // The whole hat moves with the head.
++  const onHead = (m: PolyMesh) => { const at = new Float32Array(m.positions.length); for (let i = 0; i < at.length; i += 3) at.set(centre, i); return at; };
++  const plush = fur(g, 'Hat fur');
++  return [
++    { mesh: cap, material: { ...cloth(g, 'Stocking cap', st, { roughness: 0.9 }), doubleSided: true }, headwear: true, skinAt: onHead(cap), smooth: true },
++    { mesh: brim, material: plush, headwear: true, skinAt: onHead(brim), smooth: true },
++    { mesh: pom, material: plush, skinAt: onHead(pom), smooth: true },
++  ];
++}
++
++/**
++ * Tall black leather boots: a roomy last round the foot with a stacked sole and heel, a shaft up the leg to just below
++ * the knee and a turned-down top.
++ */
++function tallBoots(g: GCtx, st: GarmentStyle): GPart[] {
++  const b = g.body, leather = cloth(g, 'Boot leather', st, { roughness: 0.36 });
++  const feet: { upper: PolyMesh; sole: PolyMesh; mid: Vec3 }[] = [];
++  for (const s of [1, -1]) {
++    const l = last(b, s, { margin: cm(1.2), toeH: cm(4.8), instep: cm(1.5), toe: cm(1.8), heel: cm(1.2), collarRise: cm(9), toeFrom: 0.72 });
++    if (!l) return [];
++    const { level, zMid } = soleOutline(l, cm(0.45), 0.68);
++    const { minY, sx0, sx1, world } = l;
++    const sTop = minY + cm(0.3), sBot = minY - cm(1.6);
++    const soleRings = [level(sTop, cm(0.1)), level(sTop - cm(0.1), 0), level(sBot + cm(0.2), 0), level(sBot, cm(0.25))];
++    const sole = orientOutward(merge([loftRings(soleRings, { closedAround: true, tileU: 0.12, tileV: 0.05 }), capRing(soleRings[0], true), capRing(soleRings[soleRings.length - 1], false)])!, world(sx0 + (sx1 - sx0) / 2, minY - cm(0.5), zMid));
++    feet.push({ upper: l.upper, sole, mid: l.mid });
++  }
++  // The shafts: from the ankle (inside the foot's top) to just below the knee, roomy enough for the trousers tucked
++  // inside at the top.
++  const shaft = buildShell(b, g.faceVerts, { covers: (v) => v.region === REGION.lowerleg && v.t > 0.1, offset: (v) => cm(1.0) + cm(1.3) * (1 - v.t), tile: 0.15, relax: 3 });
++  const parts: GPart[] = [];
++  const rigid = (mesh: PolyMesh) => rigidFeet(mesh, feet.map((f) => f.mid));
++  const uppers = merge(feet.map((f) => f.upper))!, soles = merge(feet.map((f) => f.sole))!;
++  parts.push({ mesh: uppers, material: leather, hides: feetMask(b, g.faceVerts), skinAt: rigid(uppers) });
++  parts.push({ mesh: soles, material: mat('Boot soles', null, { color: '#151312', roughness: 0.7 }), ground: true, skinAt: rigid(soles) });
++  if (shaft) parts.push({ mesh: shaft.mesh, material: leather, hides: shaft.covered, smooth: true });
++  // The turned-down tops: a cuff round each shaft's top edge.
++  for (const s of [1, -1]) {
++    const [a0, a1] = b.axis(REGION.lowerleg, s), pts = b.verts(REGION.lowerleg, s).map((v) => b.p(v));
++    const top = solidBand(pts, { origin: v3.lerp(a0, a1, 0.15), normal: v3.sub(a1, a0) }, cm(7), cm(0.5), cm(2.2), { samples: 40, tileU: 0.12, slab: cm(4) });
++    if (top) parts.push({ mesh: top, material: leather });
++  }
++  return parts;
++}
++
++export const SANTA: GarmentDef[] = [
++  { id: 'santa_coat', label: 'Father Christmas coat (fur trim, belt)', slot: 'top', patterns: ['velvet', 'solid'], color: '#b3141c', color2: '#e0505a', setOnly: true, build: santaCoat },
++  { id: 'santa_trousers', label: 'Father Christmas trousers', slot: 'bottom', patterns: ['velvet', 'solid'], color: '#b3141c', color2: '#e0505a', setOnly: true, build: santaTrousers },
++  { id: 'santa_hat', label: 'Stocking cap (fur brim, pom-pom)', slot: 'hat', patterns: ['velvet', 'solid'], color: '#b3141c', color2: '#e0505a', build: santaHat },
++  { id: 'tall_boots', label: 'Tall leather boots (turned-down tops)', slot: 'feet', patterns: ['nappa', 'leather', 'patent'], color: '#141211', color2: '#000000', build: tallBoots },
++];
+diff --git a/src/core/garments/sets.ts b/src/core/garments/sets.ts
+index 5d21b7c..6040143 100644
+--- a/src/core/garments/sets.ts
++++ b/src/core/garments/sets.ts
+@@ -94,6 +94,10 @@ export const OUTFIT_SETS: OutfitSet[] = [
+   {
+     id: 'set_wedding_gown', label: 'Wedding gown & veil', top: 'wedding_gown', bottom: 'none', accessories: ['bridal_veil', 'pearl_necklace'], shoes: 'heels',
+   },
++  {
++    id: 'set_santa', label: 'Father Christmas suit', top: 'santa_coat', bottom: 'santa_trousers', accessories: ['gloves'], shoes: 'tall_boots', hat: 'santa_hat',
++    patterns: ['velvet', 'solid'], color: '#b3141c', color2: '#e0505a',
++  },
+   {
+     id: 'set_cocktail_dress', label: 'Red cocktail dress (short)', top: 'cocktail_dress', bottom: 'none', accessories: [], shoes: 'heels',
+   },
+diff --git a/src/core/garments/textures.ts b/src/core/garments/textures.ts
+index 0577d3e..b846822 100644
+--- a/src/core/garments/textures.ts
++++ b/src/core/garments/textures.ts
+@@ -216,13 +216,13 @@ const weave = (u: number, v: number, f = 96) => {
+ // --- Patterns ------------------------------------------------------------------
+ 
+ export type Pattern =
+-  | 'solid' | 'camo' | 'kente' | 'asooke' | 'ankara' | 'shuka' | 'leather' | 'hide' | 'leopard' | 'fur'
++  | 'solid' | 'camo' | 'kente' | 'asooke' | 'ankara' | 'shuka' | 'leather' | 'hide' | 'leopard' | 'fur' | 'shearling'
+   | 'techwear' | 'molle' | 'tattered' | 'beadbands' | 'khaki' | 'adire' | 'adire_panel'
+   | 'ankara_floral' | 'ankara_web' | 'lace' | 'damask' | 'pleated' | 'foil' | 'straw' | 'denim' | 'rib' | 'jersey' | 'nappa' | 'workwear'
+-  | 'tropical' | 'linen' | 'suiting' | 'patent' | 'shemagh' | 'satin' | 'striped';
++  | 'tropical' | 'linen' | 'suiting' | 'patent' | 'shemagh' | 'satin' | 'striped' | 'pinstripe' | 'velvet';
+ 
+ export const PATTERNS: Pattern[] = [
+-  'solid', 'khaki', 'camo', 'kente', 'asooke', 'ankara', 'ankara_floral', 'ankara_web', 'adire', 'adire_panel', 'lace', 'damask', 'pleated', 'foil', 'denim', 'jersey', 'workwear', 'tropical', 'linen', 'suiting', 'nappa', 'patent', 'shemagh', 'satin', 'striped',
++  'solid', 'khaki', 'camo', 'kente', 'asooke', 'ankara', 'ankara_floral', 'ankara_web', 'adire', 'adire_panel', 'lace', 'damask', 'pleated', 'foil', 'denim', 'jersey', 'workwear', 'tropical', 'linen', 'suiting', 'nappa', 'patent', 'shemagh', 'satin', 'striped', 'pinstripe', 'velvet',
+   'shuka', 'leather', 'hide', 'leopard', 'techwear', 'tattered',
+ ];
+ 
+@@ -378,6 +378,15 @@ export function makePattern(p: Pattern, c1: string, c2: string, seed = 1, repeat
+         return { c: mul(c, 0.85 + 0.25 * fur), h: fur };
+       }, false, 1.2);
+     }
++    case 'shearling':
++      // Dense, opaque curled fleece for a coat collar or fur trim.
++      return render(256, (u, v) => {
++        const curls = pnoise(u, v, 64, seed);
++        const fibres = pnoise(u, v, 144, seed + 7);
++        const depth = fbm(u, v, 32, seed + 13, 3);
++        return { c: mul(mixc(A, B, 0.09 + 0.15 * (1 - depth)), 0.80 + 0.28 * curls + 0.10 * fibres),
++          h: curls * 0.65 + fibres * 0.25 + depth * 0.30 };
++      }, false, 5);
+     case 'fur':
+       // Long strands with alpha: for fringes and tassels (v runs down the strands).
+       return render(256, (u, v) => {
+@@ -619,6 +628,21 @@ export function makePattern(p: Pattern, c1: string, c2: string, seed = 1, repeat
+         return { c: mul(c, 0.97 + 0.03 * warp), h: warp * 0.15 + streak * 0.1 };
+       }, false, 0.4);
+     }
++    case 'pinstripe': {
++      return render(S, (u, v) => {
++        const line = frac(u * 10) < 0.09;
++        const twill = frac((u * 3 + v) * 160) < 0.5 ? 1 : 0.95;
++        return { c: mul(line ? B : A, twill), h: twill * 0.3 };
++      }, false, 0.8);
++    }
++    case 'velvet': {
++      return render(S, (u, v) => {
++        const crush = fbm(u, v, 3, seed, 4), lie = fbm(u * 1.7 + 0.3, v * 1.3, 5, seed + 3, 3);
++        const pile = pnoise(u, v, 220, seed + 5);
++        const c = mixc(mul(A, 0.82 + 0.3 * crush), B, Math.max(0, lie - 0.55) * 0.55);
++        return { c: mul(c, 0.94 + 0.08 * pile), h: crush * 0.5 + pile * 0.2 };
++      }, false, 0.8);
++    }
+     case 'shemagh': {
+       // Keffiyeh cotton: a net of small c1 diamonds joined at their points on a c2 ground (about
+       // 1 cm repeat), woven.
+diff --git a/src/core/garments/suit.ts b/src/core/garments/suit.ts
+index fc1551f..8945a75 100644
+--- a/src/core/garments/suit.ts
++++ b/src/core/garments/suit.ts
+@@ -121,7 +121,10 @@ function overcoat(g: GCtx, st: GarmentStyle): GPart[] {
+   // surface, no ledge), down to just below the knee, falling straight, never closer to the hips and
+   // legs than 2 cm.
+   // (The jacket is cut at yCut; the skirt starts 2.5 cm above, over the jacket's remaining edge.)
+-  const yCut = hemY + cm(6), yTop = yCut + cm(2.5), yEnd = knee(b) - cm(6), src = dressPts(b);
++  const yCut = hemY + cm(6), yTop = yCut + cm(2.5), yEnd = knee(b) - cm(6);
++  // Somnivael, 8 December 2026: the skirt is laid round the trousers worn under it too, not the bare legs only
++  // (full trousers at the seat showed through it as dark patches).
++  const src = [...dressPts(b), ...(g.worn ?? []).filter((q) => q[1] < yTop + cm(4) && q[1] > yEnd - cm(8))];
+   const hulls = new Map<number, Vec3[] | null>();
+   const hullAt = (y: number) => {
+     const k = Math.round(y / cm(1));
